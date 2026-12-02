@@ -1,4 +1,5 @@
 #include "project10/io/csv.hpp"
+#include "project10/ratings/neuralskill.hpp"
 #include "project10/ratings/trueskill.hpp"
 
 #include <array>
@@ -234,6 +235,173 @@ void testCsv(const std::filesystem::path& path) {
   rejects([&] { writeTrueSkillPredictions(failed, 7, 4, 2, {}); });
 }
 
+void testNeuralSkill() {
+  const NeuralSkillModel neural{WinCurve::Neural, true, 1.4, 0.5, 0.6};
+  auto previous = 0.0;
+  for (int difference = -24; difference <= 24; ++difference) {
+    const double prob = neuralSkillLink(difference, 1, neural);
+    require(prob > previous);
+    near(prob + neuralSkillLink(-difference, -1, neural), 1);
+    previous = prob;
+  }
+  TrueSkillRating a, b, standardA, standardB;
+  updateTrueSkill(standardA, standardB, 1);
+  const NeuralSkillModel probit{WinCurve::Probit, false, 1, 0, 0};
+  near(predictNeuralSkill(a, b, 1, probit), 0.5L);
+  updateNeuralSkill(a, b, 1, 1, probit);
+  near(a.mu, standardA.mu);
+  near(b.mu, standardB.mu);
+  near(a.sigma, standardA.sigma);
+  near(b.sigma, standardB.sigma);
+  require(predictNeuralSkill(a, b, 1, neural) > predictNeuralSkill(a, b, -1, neural));
+  near(predictNeuralSkill(a, b, 1, neural) + predictNeuralSkill(b, a, -1, neural), 1);
+  rejects([&] { updateNeuralSkill(a, b, 1, 0, neural); });
+
+  const std::vector<Match> matches{{0, 0, 0, 1, 1, 1}, {1, 0, 2, 3, 0, 1},
+                                   {2, 0, 0, 3, 1, -1}, {3, 0, 2, 1, 0, -1}};
+  std::ostringstream prefix, full, fitted;
+  writeNeuralSkillPredictions(prefix, 1, 4, 1, {matches[0], matches[1]}, neural);
+  writeNeuralSkillPredictions(full, 1, 4, 1, matches, neural);
+  require(full.str().substr(0, prefix.str().size()) == prefix.str());
+  const auto training = fitNeuralSkill(4, matches, WinCurve::Neural, true);
+  near(writeNeuralSkillPredictions(fitted, 2, 4, 1, matches, training.model), training.logLoss);
+
+  std::vector<Match> connected{{0, 0, 0, 1, 1}, {1, 0, 2, 3, 1},
+                               {2, 0, 1, 2, 1}, {3, 0, 0, 3, 0}};
+  const auto compare = [&](UpdateScope scope, const std::vector<double>& weights = {}) {
+    std::ostringstream csv;
+    writeNeuralSkillPredictions(csv, 1, 4, 2, connected, probit, scope, weights);
+    return csv.str();
+  };
+  const auto pairProbability = [](const std::string& csv) {
+    const std::string key = "1,2,0,3,";
+    const auto pos = csv.find(key);
+    require(pos != std::string::npos);
+    return std::stod(csv.substr(pos + key.size()));
+  };
+  const auto pair = pairProbability(compare(UpdateScope::Pair));
+  const auto linked = compare(UpdateScope::Linked);
+  require(linked == compare(UpdateScope::Linked, {1, 1, 1, 1}));
+  require(linked != compare(UpdateScope::Linked, {1, 1, 2, 1}));
+  connected[2].resultA = 0;
+  near(pairProbability(compare(UpdateScope::Pair)), pair);
+  require(std::abs(pairProbability(compare(UpdateScope::Linked)) - pairProbability(linked)) > 1e-4);
+}
+
+struct ReferenceProjection {
+  long double mass, mean, variance;
+};
+
+ReferenceProjection integrateNeuralReference(long double center, long double width,
+  int sign, const NeuralSkillModel& model, long double importance = 1, int steps = 16000) {
+  // 実装のリンク関数・求積関数を使わず、long doubleの複合Simpson則で照合する。
+  std::array<long double, 3> moments{};
+  const long double h = 64.0L / steps;
+  for (int i = 0; i <= steps; ++i) {
+    const long double z = -32 + i * h, x = center + width * z;
+    const long double score = sign * model.slope * ((1 - model.bend) * x + model.bend * std::tanh(x));
+    const long double likelihood = model.curve == WinCurve::Logistic ?
+      1 / (1 + std::exp(-score)) : std::erfc(-score / std::sqrt(2.0L)) / 2;
+    const long double weight = i == 0 || i == steps ? 1 : (i % 2 == 0 ? 2 : 4);
+    const long double density = weight * std::exp(-z * z / 2) * std::pow(likelihood, importance);
+    moments[0] += density;
+    moments[1] += density * z;
+    moments[2] += density * z * z;
+  }
+  const auto mean = moments[1] / moments[0];
+  return {moments[0] * h / (3 * std::sqrt(2 * std::acos(-1.0L))), mean,
+          moments[2] / moments[0] - mean * mean};
+}
+
+void testNeuralIntegration() {
+  const long double noise = std::sqrt(2.0L) * 25 / 6, tau2 = (25.0L / 300) * (25.0L / 300);
+  for (double slope : {0.2, 1.0, 2.0, 4.0}) {
+    for (double sigma : {1.0, 25.0 / 3, 30.0}) {
+      for (double side : {0.0, 3.0}) {
+        const TrueSkillRating a{27, sigma}, b{25, sigma};
+        const NeuralSkillModel model{WinCurve::Probit, side != 0, slope, 0, side};
+        for (int condition : {-1, 1}) {
+          const long double center = 2 / noise + condition * side;
+          const long double scale = std::sqrt(1 / (slope * slope) + 2 * sigma * sigma / (noise * noise));
+          const long double exact = std::erfc(-center / (scale * std::sqrt(2.0L))) / 2;
+          near(predictNeuralSkill(a, b, condition, model), exact);
+        }
+      }
+    }
+    for (WinCurve curve : {WinCurve::Probit, WinCurve::Logistic, WinCurve::Neural}) {
+      for (double bend : {0.0, 0.5, 0.95}) {
+        if (curve != WinCurve::Neural && bend != 0) continue;
+        const NeuralSkillModel model{curve, true, slope, bend, 0.6};
+        const TrueSkillRating initialA{27, 25.0 / 3}, initialB{25, 7};
+        const long double center = 2 / noise + model.side;
+        const long double qa = initialA.sigma * initialA.sigma + tau2;
+        const long double qb = initialB.sigma * initialB.sigma + tau2;
+        const long double total = std::sqrt(qa + qb);
+        for (int steps : {8000, 16000}) {
+          const auto forecast = integrateNeuralReference(center,
+            std::hypot(initialA.sigma, initialB.sigma) / noise, 1, model, 1, steps);
+          near(predictNeuralSkill(initialA, initialB, 1, model), forecast.mass, 1e-10L);
+          near(predictNeuralSkill(initialA, initialB, 1, model) +
+               predictNeuralSkill(initialB, initialA, -1, model), 1, 1e-11L);
+          for (int result : {0, 1}) {
+            auto a = initialA, b = initialB;
+            const auto posterior = integrateNeuralReference(center, total / noise,
+              result ? 1 : -1, model, 1, steps);
+            updateNeuralSkill(a, b, result, 1, model);
+            near(a.mu, initialA.mu + qa / total * posterior.mean, 1e-9L);
+            near(b.mu, initialB.mu - qb / total * posterior.mean, 1e-9L);
+            near(a.sigma, std::sqrt(qa * (qb + qa * posterior.variance) / (qa + qb)), 1e-9L);
+            near(b.sigma, std::sqrt(qb * (qa + qb * posterior.variance) / (qa + qb)), 1e-9L);
+          }
+        }
+      }
+    }
+  }
+  for (WinCurve curve : {WinCurve::Probit, WinCurve::Logistic, WinCurve::Neural}) {
+    const NeuralSkillModel model{curve, true, 4, curve == WinCurve::Neural ? 0.95 : 0, 0.6};
+    const long double q = (25.0L / 3) * (25.0L / 3) + tau2, total = std::sqrt(2 * q);
+    for (double weight : {0.25, 2.0, 4.0}) {
+      const auto posterior = integrateNeuralReference(model.side, total / noise, -1, model, weight);
+      const auto expected = integrateNeuralReference(
+        total * posterior.mean / noise + model.side,
+        total * std::sqrt(posterior.variance) / noise, 1, model);
+      std::ostringstream csv;
+      const auto loss = writeNeuralSkillPredictions(csv, 1, 2, 1, {{0, 0, 0, 1, 0, 1}},
+        model, UpdateScope::Linked, {weight});
+      const auto key = csv.str().find("1,1,0,1,1,");
+      require(key != std::string::npos);
+      near(std::stod(csv.str().substr(key + 10)), expected.mass, 1e-10L);
+      const auto prior = integrateNeuralReference(model.side, std::sqrt(2.0L) * 25 / 3 / noise, -1, model);
+      near(loss, -std::log(prior.mass), 1e-10L);
+    }
+    // 起こりにくい観測でも、対数での尺度化と積分範囲の拡張を確認する。
+    TrueSkillRating a{-120, 25.0 / 3}, b{0, 7};
+    const auto reference = integrateNeuralReference(-120 / noise + model.side,
+      std::hypot(a.sigma, b.sigma) / noise, 1, model);
+    near(std::log(predictNeuralSkill(a, b, 1, model)), std::log(reference.mass), 1e-9L);
+  }
+  const std::vector<Match> matches{{0, 0, 0, 1, 1, 1}, {1, 0, 0, 1, 0, -1}};
+  for (WinCurve curve : {WinCurve::Probit, WinCurve::Logistic, WinCurve::Neural}) {
+    const auto fit = fitNeuralSkill(2, matches, curve, true);
+    TrueSkillRating a, b;
+    long double loss = 0;
+    for (const auto& match : matches) {
+      const long double center = (a.mu - b.mu) / noise + match.condition * fit.model.side;
+      const auto forecast = integrateNeuralReference(center, std::hypot(a.sigma, b.sigma) / noise,
+        match.resultA ? 1 : -1, fit.model);
+      loss -= std::log(forecast.mass);
+      const long double qa = a.sigma * a.sigma + tau2, qb = b.sigma * b.sigma + tau2;
+      const long double total = std::sqrt(qa + qb);
+      const auto post = integrateNeuralReference(center, total / noise, match.resultA ? 1 : -1, fit.model);
+      a = {static_cast<double>(a.mu + qa / total * post.mean),
+           static_cast<double>(std::sqrt(qa * (qb + qa * post.variance) / (qa + qb)))};
+      b = {static_cast<double>(b.mu - qb / total * post.mean),
+           static_cast<double>(std::sqrt(qb * (qa + qb * post.variance) / (qa + qb)))};
+    }
+    near(fit.logLoss, loss / matches.size(), 1e-10L);
+  }
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -245,6 +413,8 @@ int main(int argc, char** argv) {
     testSidePosterior();
     testTail();
     testCsv(std::filesystem::path(argv[1]) / "trueskill-unit.csv");
+    testNeuralSkill();
+    testNeuralIntegration();
     std::cout << "TrueSkillの数値・CSV検証に成功しました。\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

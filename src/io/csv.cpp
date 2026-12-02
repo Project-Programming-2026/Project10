@@ -121,6 +121,7 @@ template <typename Consume>
 void readCsv(const std::string& path, const std::string& header, std::size_t columns,
              Consume consume) {
   std::ifstream file(path, std::ios::binary);
+  file.imbue(std::locale::classic());
   std::string line;
   if (!file) throw std::runtime_error("CSVファイルを開けません: " + path);
   std::size_t lineNumber = 1;
@@ -147,7 +148,7 @@ void readCsv(const std::string& path, const std::string& header, std::size_t col
       throw std::runtime_error(path + ":" + std::to_string(lineNumber) + ": " + error.what());
     }
   }
-  if (!file.eof()) throw std::runtime_error("CSVファイルを読み込めません: " + path);
+  if (file.bad() || !file.eof()) throw std::runtime_error("CSVファイルを読み込めません: " + path);
 }
 
 template <typename Integer = int>
@@ -237,6 +238,25 @@ std::vector<Match> readMatchesCsv(
   });
   if (matches.size() != total) throw std::runtime_error("対戦履歴が不足しています: " + path);
   return matches;
+}
+
+std::vector<double> readMatchWeightsCsv(const std::string& path, const std::vector<Match>& matches) {
+  if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) {
+    throw std::invalid_argument("試合の重みは通常のファイルで指定してください: " + path);
+  }
+  std::vector<double> weights;
+  weights.reserve(matches.size());
+  readCsv(path, "match_id,weight", 2, [&](const auto& fields) {
+    const auto id = integer<std::uint64_t>(fields[0]);
+    const double weight = finiteValue(fields[1]);
+    if (weights.size() >= matches.size() || id != matches[weights.size()].matchID ||
+        !(weight > 0 && weight <= 4)) {
+      throw std::invalid_argument("試合IDまたは重みの範囲が不正です。");
+    }
+    weights.push_back(weight);
+  });
+  if (weights.size() != matches.size()) throw std::runtime_error("試合の重みが不足しています: " + path);
+  return weights;
 }
 
 evaluation::ProbabilityMatrix readGroundTruthCsv(const std::string& path, int numPlayers) {

@@ -38,6 +38,7 @@ std::vector<double> readLatentParametersCsv(const std::string& path, int numPlay
 std::vector<Match> readMatchesCsv(
   const std::string& path, int numPlayers, int matchesPerPlayer, int period
 );
+std::vector<double> readMatchWeightsCsv(const std::string& path, const std::vector<Match>& matches);
 evaluation::ProbabilityMatrix readGroundTruthCsv(const std::string& path, int numPlayers);
 void readPredictionsCsv(const std::string& path, evaluation::MseEvaluator& evaluator);
 void readPredictionsCsv(const std::string& path, evaluation::RankingEvaluator& evaluator);
