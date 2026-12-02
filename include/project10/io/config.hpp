@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "project10/ratings/advantage_elo.hpp"
+#include "project10/simulation/win_probability.hpp"
 
 namespace project10::io {
 
@@ -19,7 +20,7 @@ struct SimulationConfig {
   std::string playersFile;
   std::string latentParametersFile;
   std::string sourceText;
-  double performanceStd;
+  simulation::WinProbabilityModel winModel;
   std::string groundTruthFile;
   int matchesPerPlayer;
   int ratingPeriodMatchesPerPlayer;
@@ -39,6 +40,7 @@ struct EvaluationConfig {
   int interval;
   std::string predictionsFile;
   std::string mseFile;
+  std::string rankingFile;
   bool conditional = false;
 };
 
@@ -64,10 +66,11 @@ struct RatingConfig {
   bool conditional = false;
 };
 
-RatingConfig loadTrueSkillConfig(int runID);
+RatingConfig loadTrueSkillConfig(int runID, bool customMatches = false, bool customOutput = false);
 // rootをconfigsにすると、生成前に同じ検証を適用できる。
 RatingConfig loadRatingConfig(int runID, const std::string& algorithm,
-                              const std::filesystem::path& root = "runs");
+                              const std::filesystem::path& root = "runs",
+                              bool customMatches = false, bool customOutput = false);
 
 // Glicko（初代）の実行設定。初期値とc（rd_growth）は設定のglicko項目から読む。
 struct GlickoConfig {
@@ -77,7 +80,8 @@ struct GlickoConfig {
   double rdGrowth;
 };
 
-GlickoConfig loadGlickoConfig(int runID, const std::filesystem::path& root = "runs");
+GlickoConfig loadGlickoConfig(int runID, const std::filesystem::path& root = "runs",
+                              bool customMatches = false, bool customOutput = false);
 
 // configs/ではなく、生成結果に保存した設定を読む。
 EvaluationConfig loadEvaluationConfig(int runID, const std::string& algorithm,
@@ -85,10 +89,12 @@ EvaluationConfig loadEvaluationConfig(int runID, const std::string& algorithm,
 
 struct PlotConfig {
   int runID;
+  int numPlayers;
   int matchesPerPlayer;
   int interval;
   std::map<std::string, std::string> mseFiles;
   std::string scenario;
+  std::map<std::string, std::string> rankingFiles;
 };
 
 // 描画には正解情報や予測CSVを必要としない。
