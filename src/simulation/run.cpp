@@ -6,6 +6,7 @@
 #include "project10/simulation/latent_parameters.hpp"
 #include "project10/simulation/matches.hpp"
 #include "project10/simulation/players.hpp"
+#include "project10/simulation/skill_matches.hpp"
 
 #include <initializer_list>
 #include <memory>
@@ -23,7 +24,7 @@ std::optional<GenerationResult> generateRun(int runID, const ConfirmOverwrite& c
   const auto parameters = generateLatentParameters(
     config.numPlayers, config.mean, config.stddev, config.abilitySeed
   );
-  const auto matches = generateMatches(
+  const auto matches = config.skillMatching ? generateGlicko2SkillMatches(config, players, parameters) : generateMatches(
     parameters, config.matchesPerPlayer, config.ratingPeriodMatchesPerPlayer,
     config.winModel, config.matchingSeed, config.resultSeed,
     config.sideAdvantage, config.conditionSeed, config.conditional
@@ -45,9 +46,11 @@ std::optional<GenerationResult> generateRun(int runID, const ConfirmOverwrite& c
     // リンク先・共有ファイルは読まず、後続の出力先検査で拒否する。
     const bool readableSnapshot = fs::is_regular_file(fs::symlink_status(savedConfig)) &&
                                   fs::hard_link_count(savedConfig) == 1;
+    const auto saved = readableSnapshot ? io::loadConfig(runID, "runs") : io::SimulationConfig{};
+    if (config.skillMatching || saved.skillMatching)
+      throw std::runtime_error("スキルマッチの生成・再生成には新しいrun IDを使用してください。");
     if (std::holds_alternative<LogisticModel>(config.winModel) ||
-        (readableSnapshot &&
-         std::holds_alternative<LogisticModel>(io::loadConfig(runID, "runs").winModel)))
+        std::holds_alternative<LogisticModel>(saved.winModel))
       throw std::runtime_error("生成モデルを変更・再生成する場合は新しいrun IDを使用してください。");
     if (!confirm || !confirm(outputDir)) return std::nullopt;
   }

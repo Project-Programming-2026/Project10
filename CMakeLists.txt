@@ -70,7 +70,7 @@ add_executable(project10_run src/run_main.cpp)
 target_link_libraries(project10_run PRIVATE project10_plotting)
 add_executable(project10_skill_matching src/skill_matches_main.cpp)
 target_link_libraries(project10_skill_matching PRIVATE project10_core)
-add_dependencies(project10_run project10_predict project10_glicko project10_trueskill)
+add_dependencies(project10_run project10_predict project10_glicko project10_trueskill project10_neuralskill)
 if(MSVC)
   target_compile_options(project10_predict PRIVATE /utf-8)
   target_compile_options(project10_run PRIVATE /utf-8)
@@ -180,6 +180,14 @@ if(BUILD_TESTING)
       "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/trueskill.cmake"
   )
+  add_test(NAME cli_run_neuralskill
+    COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:project10_run>"
+      "-DGENERATOR=$<TARGET_FILE:project10>" "-DSKILL_MATCHING=$<TARGET_FILE:project10_skill_matching>"
+      "-DRENDERER=$<TARGET_FILE:plot_renderer_stub>"
+      "-DSAMPLE_CONFIG=${CMAKE_CURRENT_SOURCE_DIR}/configs/run_0008/config.json"
+      "-DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/samples/glicko_baseline"
+      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/neuralskill_run.cmake")
   add_executable(run_services_tests tests/run_services_tests.cpp)
   target_link_libraries(run_services_tests PRIVATE project10_plotting nlohmann_json::nlohmann_json)
   if(MSVC)

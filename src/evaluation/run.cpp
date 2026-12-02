@@ -56,7 +56,7 @@ std::vector<MseResult> calculateRunMse(int runID, const std::string& algorithm,
   const auto config = io::loadEvaluationConfig(runID, algorithm);
   return calculateFileMse({runID, config.numPlayers, config.matchesPerPlayer, config.interval,
     config.conditional, {}, {}}, dir / config.predictionsFile,
-    config.conditional && algorithm == "AdvantageElo");
+    config.conditional && (algorithm == "AdvantageElo" || !io::neuralSkillCurve(algorithm).empty()));
 }
 
 EvaluationResult evaluateRun(int runID, const std::string& algorithm,
@@ -119,7 +119,8 @@ std::vector<RankingResult> calculateRunRanking(int runID, const std::string& alg
   const auto dir = lockRunDirectory(runID, borrowedLock, lock, lockPath);
   const auto cfg = io::loadEvaluationConfig(runID, algorithm);
   return calculateFileRanking({runID, cfg.numPlayers, cfg.matchesPerPlayer, cfg.interval, cfg.conditional, {}, {}},
-    dir / cfg.predictionsFile, cfg.conditional && algorithm == "AdvantageElo");
+    dir / cfg.predictionsFile,
+    cfg.conditional && (algorithm == "AdvantageElo" || !io::neuralSkillCurve(algorithm).empty()));
 }
 
 EvaluationResult evaluateRunRanking(int runID, const std::string& algorithm, const io::RunLock* borrowedLock) {
@@ -129,7 +130,8 @@ EvaluationResult evaluateRunRanking(int runID, const std::string& algorithm, con
   const auto output = dir / cfg.rankingFile;
   if (fs::exists(fs::symlink_status(output))) throw std::runtime_error("順位評価出力先がすでに存在します: " + output.string());
   const auto results = calculateFileRanking({runID, cfg.numPlayers, cfg.matchesPerPlayer, cfg.interval, cfg.conditional, {}, {}},
-    dir / cfg.predictionsFile, cfg.conditional && algorithm == "AdvantageElo");
+    dir / cfg.predictionsFile,
+    cfg.conditional && (algorithm == "AdvantageElo" || !io::neuralSkillCurve(algorithm).empty()));
   const auto tmp = lockPath / cfg.rankingFile;
   try { io::writeRankingCsv(tmp.string(), runID, results); io::publishMseCsv(tmp.string(), output.string()); }
   catch (...) { std::error_code ignored; fs::remove(tmp, ignored); throw; }

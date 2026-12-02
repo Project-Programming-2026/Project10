@@ -10,6 +10,7 @@
 #include <iostream>
 #include <filesystem>
 #include <stdexcept>
+#include <memory>
 using namespace std;
 namespace fs = filesystem;
 
@@ -24,8 +25,8 @@ using project10::ratings::glicko_constants::q;
 
 class Player;
 
-static vector<int> exist_player; //存在するプレイヤーのIDを記憶するvector
-static map<int,Player*> players; //プレイヤーの情報をIDキーで格納するmap
+thread_local vector<int> exist_player; //存在するプレイヤーのIDを記憶するvector
+thread_local map<int,Player*> players; //プレイヤーの情報をIDキーで格納するmap
 
 double scale_rate(double rate){
     return (rate - 1500) / 173.7178;
@@ -284,6 +285,22 @@ Glicko2System::Glicko2System(fs::path runDir){
         players.emplace(id,new Player(id));
     }
     in_players.close();
+}
+
+Glicko2System::Glicko2System(const vector<int>& ids) {
+  if (!players.empty()) throw std::logic_error("Glicko-2 is already initialized.");
+  try {
+    for (int id : ids) {
+      auto player = std::make_unique<Player>(id);
+      if (!players.emplace(id, player.get()).second)
+        throw std::invalid_argument("Duplicate Glicko-2 player ID.");
+      player.release();
+      exist_player.push_back(id);
+    }
+  } catch (...) {
+    PlayerRegistryGuard cleanup;
+    throw;
+  }
 }
 
 Glicko2System::~Glicko2System(){

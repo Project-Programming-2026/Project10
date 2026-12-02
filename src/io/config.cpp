@@ -94,12 +94,14 @@ void validateExperimentSettings(const json& config) {
   if (config.at("model") != "probit_1d" && config.at("model") != "logistic_1d") {
     throw std::runtime_error("Unknown win probability model.");
   }
-  if (config.at("matchmaking") != "uniform_random") {
-    throw std::runtime_error("Only uniform_random round matching is implemented.");
+  if (config.at("matchmaking") != "uniform_random" && config.at("matchmaking") != "glicko2_skill") {
+    throw std::runtime_error("Unknown matchmaking mode.");
   }
 }
 
 std::string algorithmStem(const std::string& algorithm) {
+  const auto curve = neuralSkillCurve(algorithm);
+  if (!curve.empty()) return "neuralskill_" + std::string(curve);
   static const std::map<std::string, const char*> kStems{
     {"Elo", "elo"}, {"Glicko", "glicko"}, {"Glicko2", "glicko2"},
     {"rankedGlicko2", "ranked_glicko2"}, {"AdvantageElo", "advantage_elo"}, {"TrueSkill", "trueskill"}};
@@ -110,7 +112,7 @@ std::string algorithmStem(const std::string& algorithm) {
 
 std::map<std::string, std::string> parsePlotCsvMap(const json& obj, const std::string& field, const char* label) {
   if (!obj.is_object()) throw std::runtime_error(field + "はオブジェクトで指定してください。");
-  const auto methods = ratingMethods(true);
+  const auto methods = ratingMethods(true, true, true);
   const std::set<std::string> algorithms(methods.begin(), methods.end());
   std::set<std::string> names; std::map<std::string, std::string> mapped;
   for (const auto& item : obj.items()) {
@@ -164,6 +166,14 @@ SimulationConfig loadSimulationConfigFile(const std::filesystem::path& configPat
     config, "rating_period_matches_per_player", 1
   );
   validateExperimentSettings(config);
+  settings.skillMatching = config.at("matchmaking") == "glicko2_skill";
+  if (settings.skillMatching && settings.matchesPerPlayer % settings.ratingPeriodMatchesPerPlayer != 0)
+    throw std::runtime_error("glicko2_skillでは総対戦数を更新期間の倍数にしてください。");
+  if (config.contains("neuralskill_training_run")) {
+    settings.neuralSkillTrainingRun = readInteger(config, "neuralskill_training_run", 0);
+    if (*settings.neuralSkillTrainingRun == settings.runID)
+      throw std::runtime_error("NeuralSkillの学習runと評価runのIDを分けてください。");
+  }
   const bool logistic = config.at("model") == "logistic_1d";
   const auto* scaleField = logistic ? "logistic_scale" : "performance_std";
   if (config.contains(logistic ? "performance_std" : "logistic_scale"))
@@ -216,10 +226,18 @@ SimulationConfig loadSimulationConfigFile(const std::filesystem::path& configPat
   return settings;
 }
 
-std::vector<std::string> ratingMethods(bool allMethods, bool ranked) {
+std::string_view neuralSkillCurve(const std::string& algorithm) {
+  if (algorithm == "NeuralSkillProbit") return "probit";
+  if (algorithm == "NeuralSkillLogistic") return "logistic";
+  if (algorithm == "RankNet") return "neural";
+  return {};
+}
+
+std::vector<std::string> ratingMethods(bool allMethods, bool ranked, bool includeNeuralSkill) {
   std::vector<std::string> methods{"Elo", "Glicko", "Glicko2", "TrueSkill"};
   if (allMethods) methods.insert(methods.end(), {"AdvantageElo", "rankedGlicko2"});
   if (allMethods && !ranked) methods.pop_back();
+  if (includeNeuralSkill) methods.insert(methods.end(), {"NeuralSkillProbit", "NeuralSkillLogistic", "RankNet"});
   return methods;
 }
 
@@ -400,8 +418,15 @@ EvaluationConfig loadEvaluationConfig(int runID, const std::string& algorithm,
       throw std::runtime_error("評価設定が不正か、run IDが一致していません。");
     }
     const auto& files = config.at("files");
-    settings.predictionsFile = files.at("predictions").at(algorithm).get<std::string>();
-    settings.mseFile = files.at("mse").at(algorithm).get<std::string>();
+    if (neuralSkillCurve(algorithm).empty()) {
+      settings.predictionsFile = files.at("predictions").at(algorithm).get<std::string>();
+      settings.mseFile = files.at("mse").at(algorithm).get<std::string>();
+    } else {
+      if (!config.contains("neuralskill_training_run"))
+        throw std::runtime_error("NeuralSkillの評価にはneuralskill_training_runの指定が必要です。");
+      settings.predictionsFile = stem + ".csv";
+      settings.mseFile = stem + "_mse.csv";
+    }
     settings.rankingFile = stem + "_ranking.csv";
     if (files.contains("ranking")) {
       if (!files.at("ranking").is_object()) throw std::runtime_error("files.rankingはオブジェクトで指定してください。");
@@ -441,8 +466,17 @@ PlotConfig loadPlotConfig(int runID, const std::filesystem::path& root) {
         throw std::runtime_error("比較シナリオはS0またはS1を指定してください。");
     }
     const auto& files = config.at("files");
-    result.mseFiles = parsePlotCsvMap(files.at("mse"), "files.mse", "MSE");
-    if (files.contains("ranking")) result.rankingFiles = parsePlotCsvMap(files.at("ranking"), "files.ranking", "順位評価");
+    auto mse = files.at("mse");
+    auto ranking = files.value("ranking", json::object());
+    if (mse.is_object() && ranking.is_object() && config.contains("neuralskill_training_run")) {
+      for (const auto& method : ratingMethods(false, false, true)) {
+        if (neuralSkillCurve(method).empty()) continue;
+        mse[method] = algorithmStem(method) + "_mse.csv";
+        if (files.contains("ranking")) ranking[method] = algorithmStem(method) + "_ranking.csv";
+      }
+    }
+    result.mseFiles = parsePlotCsvMap(mse, "files.mse", "MSE");
+    if (files.contains("ranking")) result.rankingFiles = parsePlotCsvMap(ranking, "files.ranking", "順位評価");
     else for (const auto& [m, _] : result.mseFiles) result.rankingFiles.emplace(m, algorithmStem(m) + "_ranking.csv");
     return result;
   } catch (const json::exception&) {
@@ -467,6 +501,7 @@ void writeRatingSnapshot(int runID, const std::filesystem::path& directory) {
   auto config = parseConfig(readConfigText(std::filesystem::path("runs") / runDirectoryName(runID) / "config.json"));
   for (const auto* field : {"seeds", "ability_distribution", "performance_std", "logistic_scale", "model"})
     config.erase(field);
+  config.erase("neuralskill_training_run");
   if (config.contains("comparison")) {
     config["comparison"].erase("side_advantage");
     config["comparison"].erase("condition_seed");
