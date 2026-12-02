@@ -48,16 +48,12 @@ void writeSideResults(const fs::path& temporary, const fs::path& output,
 int main(int argc, char** argv) {
   try {
     const bool withSide = argc == 2 && std::string_view(argv[1]) == "--side-advantage";
-    if (argc != 1 && !withSide) {
-      throw std::invalid_argument("使い方: project10_trueskill [--side-advantage]");
-    }
-    int runID;
-    std::string input;
-    std::cout << "Enter run ID: ";
-    std::getline(std::cin, input);
-    std::istringstream parser(input);
-    if (!(parser >> runID) || runID < 0 || !(parser >> std::ws).eof()) {
-      throw std::invalid_argument("run IDが不正です。0以上の整数を入力してください。");
+    const auto options = project10::io::parseRatingCliOptions(withSide ? 1 : argc, argv, false);
+    if (options.help) {
+      std::cout << "project10_trueskill [runID] [--matches <path>] [--output <path>]\n"
+                << "project10_trueskill --side-advantage\n"
+                << "  runIDを省略した場合は標準入力から読み取ります。\n";
+      return 0;
     }
     const int runID = project10::io::resolveOrPromptRunID(options);
     const auto dir = fs::path("runs") / project10::io::runDirectoryName(runID);
@@ -65,14 +61,18 @@ int main(int argc, char** argv) {
       throw std::runtime_error("実行結果の保存先が通常のディレクトリではありません。");
     const auto lockPath = fs::path("runs") / ("." + dir.filename().string() + ".lock");
     const project10::io::RunLock lock(lockPath);
-    const auto config = project10::io::loadTrueSkillConfig(runID);
-    const auto output = dir / (withSide ? "trueskill_side" : config.predictionsFile);
+    const auto config = project10::io::loadTrueSkillConfig(
+      runID, options.matchesPath.has_value(), options.outputPath.has_value());
+    const auto matchesPath = project10::io::resolveInputCsvPath(
+      dir, options.matchesPath.value_or("matches.csv"), "対戦履歴CSV");
+    const auto output = withSide ? dir / "trueskill_side" : project10::io::resolveOutputCsvPath(
+      dir, options.outputPath.value_or(config.predictionsFile), "TrueSkill出力先");
     if (fs::exists(fs::symlink_status(output))) {
       throw std::runtime_error("TrueSkill出力先がすでに存在します: " + output.string());
     }
     project10::io::validatePlayersCsv((dir / "players.csv").string(), config.numPlayers);
     auto matches = project10::io::readMatchesCsv(
-      (dir / "matches.csv").string(), config.numPlayers, config.matchesPerPlayer, config.period
+      matchesPath.string(), config.numPlayers, config.matchesPerPlayer, config.period
     );
     if (withSide) {
       const auto conditions = dir / "conditions.csv";
@@ -84,24 +84,15 @@ int main(int argc, char** argv) {
       std::cout << "TrueSkill output: " << output.string() << '\n';
       return 0;
     }
-    const auto temporary = lockPath / config.predictionsFile;
-    try {
-      std::ofstream file(temporary);
-      if (!file) throw std::runtime_error("TrueSkillの一時ファイルを開けません。");
-      project10::ratings::writeTrueSkillPredictions(
-        file, runID, config.numPlayers, config.interval, matches
-      );
-      file.close();
-      if (!file) throw std::runtime_error("TrueSkill予測CSVを保存できません。");
-      fs::create_hard_link(temporary, output);
-    } catch (...) {
-      std::error_code ignored;
-      fs::remove(temporary, ignored);
-      throw;
-    }
-    std::error_code error;
-    fs::remove(temporary, error);
-    if (error) std::cerr << "一時ファイルを削除できません: " << temporary.string() << '\n';
+    project10::io::StagedOutputFile staged(output, dir, lockPath, "TrueSkill出力先");
+    std::ofstream file(staged.tempPath());
+    if (!file) throw std::runtime_error("TrueSkillの一時ファイルを開けません。");
+    project10::ratings::writeTrueSkillPredictions(
+      file, runID, config.numPlayers, config.interval, matches
+    );
+    file.close();
+    if (!file) throw std::runtime_error("TrueSkill予測CSVを保存できません。");
+    staged.publish();
     std::cout << "TrueSkill output: " << output.string() << '\n';
   } catch (const std::exception& error) {
     std::cerr << "エラー: " << error.what() << '\n';
