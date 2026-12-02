@@ -48,9 +48,37 @@ file(SHA256 "${run}/whole_history.csv" after)
 if(NOT before STREQUAL after OR EXISTS "${work}/runs/.run_0000.lock")
   message(FATAL_ERROR "既存の予測が変更されたか、ロックが残りました")
 endif()
-foreach(arguments "0;0;other.csv" "0;abc;other.csv" "0;210;../other.csv" "0;210;other.txt" "1;210;other.csv")
+foreach(arguments "0;0;other.csv" "0;abc;other.csv" "0;210;../other.csv" "0;210;other.txt" "1;210;other.csv"
+                  "0;210;other.csv;--sweeps;0" "0;210;other.csv;--sweeps;abc" "0;210;other.csv;--sweeps;-1"
+                  "0;210;other.csv;--sweeps" "0;210;other.csv;--other;3" "0;210;other.csv;--window;0"
+                  "0;210;other.csv;--window;x" "0;210;other.csv;--sweeps;1;--sweeps;2"
+                  "0;210;other.csv;--sweeps;1;--window")
   invoke("エラー" "${PROGRAM}" ${arguments})
 endforeach()
+
+# 回数を決めた更新（--sweeps）でも同じ形式の予測CSVを出し、収束させた予測とは値が異なる。
+invoke("" "${PROGRAM}" 0 210 whole_history_sweeps.csv --sweeps 1)
+file(STRINGS "${run}/whole_history_sweeps.csv" sweep_rows)
+list(LENGTH sweep_rows sweep_count)
+list(GET sweep_rows 0 sweep_header)
+file(SHA256 "${run}/whole_history_sweeps.csv" sweep_hash)
+if(NOT sweep_count EQUAL 57 OR NOT sweep_header STREQUAL header OR sweep_hash STREQUAL before)
+  message(FATAL_ERROR "--sweepsの予測CSVの行数・ヘッダー・内容が想定と異なります")
+endif()
+
+# 固定ラグ（--window）も、順序を問わず--sweepsと組み合わせて使える。保持数が評価時点の数（2）以上なら
+# 全試合を保持した場合と同じ予測になる。
+invoke("" "${PROGRAM}" 0 210 whole_history_window.csv --window 2 --sweeps 1)
+file(SHA256 "${run}/whole_history_window.csv" window_hash)
+if(NOT window_hash STREQUAL sweep_hash)
+  message(FATAL_ERROR "全時点を保持する--windowの予測が、保持しない場合と異なります")
+endif()
+invoke("" "${PROGRAM}" 0 210 whole_history_window1.csv --sweeps 1 --window 1)
+file(STRINGS "${run}/whole_history_window1.csv" window_rows)
+list(LENGTH window_rows window_count)
+if(NOT window_count EQUAL 57)
+  message(FATAL_ERROR "--window 1の予測CSVの行数が想定と異なります")
+endif()
 if(EXISTS "${run}/other.csv" OR EXISTS "${work}/runs/.run_0000.lock")
   message(FATAL_ERROR "不正な引数で出力またはロックが残りました")
 endif()
