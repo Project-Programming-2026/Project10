@@ -44,16 +44,20 @@ void requireValidMatches(const std::vector<Match>& matches, std::size_t numPlaye
 
 }  // namespace
 
-WholeHistoryEstimator::WholeHistoryEstimator(int numPlayers, double priorRatingDeviation) {
-  if (numPlayers <= 0 || !isPositiveFinite(priorRatingDeviation)) {
+WholeHistoryEstimator::WholeHistoryEstimator(int numPlayers, double priorRatingDeviation,
+                                             std::optional<int> keptBatches)
+  : keptBatches_(keptBatches) {
+  if (numPlayers <= 0 || !isPositiveFinite(priorRatingDeviation) || (keptBatches && *keptBatches < 1)) {
     throw std::invalid_argument("Invalid whole-history parameters");
   }
   const double priorScaledDeviation = priorRatingDeviation / scaleFactor;
-  priorPrecision_ = 1.0 / (priorScaledDeviation * priorScaledDeviation);
-  if (!isPositiveFinite(priorPrecision_)) {
+  const double priorPrecision = 1.0 / (priorScaledDeviation * priorScaledDeviation);
+  if (!isPositiveFinite(priorPrecision)) {
     throw std::invalid_argument("Invalid whole-history prior");
   }
   const auto size = static_cast<std::size_t>(numPlayers);
+  anchorMeans_.assign(size, 0.0);  // 事前分布の中心は0（レート1500）
+  anchorPrecisions_.assign(size, priorPrecision);
   games_.resize(size);
   scaledRatings_.assign(size, 0.0);
   estimates_.assign(size, {unratedRating, priorRatingDeviation});
@@ -62,42 +66,96 @@ WholeHistoryEstimator::WholeHistoryEstimator(int numPlayers, double priorRatingD
 void WholeHistoryEstimator::addMatches(const std::vector<Match>& matches) {
   requireValidMatches(matches, games_.size());  // 途中まで追加した状態を残さないよう、先に検証する。
   for (const Match& match : matches) {
-    games_[match.playerA].push_back({match.playerB, static_cast<double>(match.resultA)});
-    games_[match.playerB].push_back({match.playerA, 1.0 - match.resultA});
+    games_[match.playerA].push_back({match.playerB, static_cast<double>(match.resultA), addedBatches_});
+    games_[match.playerB].push_back({match.playerA, 1.0 - match.resultA, addedBatches_});
   }
+  addedBatches_++;
+}
+
+double WholeHistoryEstimator::sweep() {
+  // 1人ずつ、他の人の推定値を固定したニュートン更新を行う（Gauss–Seidel法の1回分）。
+  // 対数事後確率は厳密に凹なので、各人の更新は事後最頻値へ向かう。
+  double largestStep = 0.0;
+  for (std::size_t player = 0; player < games_.size(); player++) {
+    const double rating = scaledRatings_[player];
+    // 各人の正規分布（全試合を保持するなら事前分布）の項。
+    double gradient = -(rating - anchorMeans_[player]) * anchorPrecisions_[player];
+    double information = anchorPrecisions_[player];  // 負のヘッセ行列の対角成分
+    for (const Game& game : games_[player]) {
+      const double expected = expectedScore(rating - scaledRatings_[game.opponent]);
+      gradient += game.score - expected;
+      information += expected * (1.0 - expected);
+    }
+    const double step = gradient / information;
+    scaledRatings_[player] = rating + step;
+    largestStep = std::max(largestStep, std::abs(step));
+  }
+  if (!std::isfinite(largestStep)) {
+    throw std::runtime_error("Whole-history estimation produced a non-finite value");
+  }
+  return largestStep;
 }
 
 const std::vector<WholeHistoryEstimate>& WholeHistoryEstimator::refit() {
-  const auto numPlayers = games_.size();
-  // 1人ずつ、他の人の推定値を固定したニュートン更新を繰り返す（Gauss–Seidel法）。
-  // 対数事後確率は厳密に凹なので、各人の更新は事後最頻値へ向かう。
-  for (int sweep = 0;; sweep++) {
-    if (sweep == maxSweeps) {
+  for (int count = 0;; count++) {
+    if (count == maxSweeps) {
       throw std::runtime_error("Whole-history estimation did not converge");
     }
-    double largestStep = 0.0;
-    for (std::size_t player = 0; player < numPlayers; player++) {
+    if (sweep() <= tolerance) break;
+  }
+  updateEstimates();
+  absorbOldBatches();
+  return estimates_;
+}
+
+const std::vector<WholeHistoryEstimate>& WholeHistoryEstimator::refitWithSweeps(int sweeps) {
+  if (sweeps < 1) {
+    throw std::invalid_argument("The number of whole-history sweeps must be positive");
+  }
+  for (int count = 0; count < sweeps; count++) sweep();
+  updateEstimates();
+  absorbOldBatches();
+  return estimates_;
+}
+
+void WholeHistoryEstimator::absorbOldBatches() {
+  if (!keptBatches_) return;
+  const auto kept = static_cast<std::size_t>(*keptBatches_);
+  while (addedBatches_ - absorbedBatches_ > kept) {
+    // 最も古いまとまりの対数尤度を、今の推定値（相手も今の値に固定）の周りで2次近似する：
+    // ℓ(x) ≈ ℓ(x̂) + g (x − x̂) − h (x − x̂)² / 2。正規分布 N(m, 1/a) との積は
+    // 精度 a + h、平均 (a m + h x̂ + g) / (a + h) の正規分布になる。今の推定値とRDは変わらない。
+    for (std::size_t player = 0; player < games_.size(); player++) {
+      auto& games = games_[player];
       const double rating = scaledRatings_[player];
-      double gradient = -rating * priorPrecision_;  // 事前分布の中心は0（レート1500）
-      double information = priorPrecision_;         // 負のヘッセ行列の対角成分
-      for (const Game& game : games_[player]) {
-        const double expected = expectedScore(rating - scaledRatings_[game.opponent]);
-        gradient += game.score - expected;
+      double gradient = 0.0;
+      double information = 0.0;
+      std::size_t count = 0;
+      for (; count < games.size() && games[count].batch == absorbedBatches_; count++) {
+        const double expected = expectedScore(rating - scaledRatings_[games[count].opponent]);
+        gradient += games[count].score - expected;
         information += expected * (1.0 - expected);
       }
-      const double step = gradient / information;
-      scaledRatings_[player] = rating + step;
-      largestStep = std::max(largestStep, std::abs(step));
+      if (count == 0) continue;
+      const double precision = anchorPrecisions_[player] + information;
+      anchorMeans_[player] =
+        (anchorPrecisions_[player] * anchorMeans_[player] + information * rating + gradient) / precision;
+      anchorPrecisions_[player] = precision;
+      games.erase(games.begin(), games.begin() + static_cast<std::ptrdiff_t>(count));
+      if (!std::isfinite(anchorMeans_[player]) || !isPositiveFinite(anchorPrecisions_[player])) {
+        throw std::runtime_error("Whole-history estimation produced a non-finite value");
+      }
     }
-    if (!std::isfinite(largestStep)) {
-      throw std::runtime_error("Whole-history estimation produced a non-finite value");
-    }
-    if (largestStep <= tolerance) break;
+    absorbedBatches_++;
   }
+}
 
-  // RD：相手を事後最頻値に固定した1人分のヘッセ行列から、事後分布の標準偏差を近似する。
+const std::vector<WholeHistoryEstimate>& WholeHistoryEstimator::updateEstimates() {
+  // RD：相手を現在の推定値に固定した1人分のヘッセ行列から、事後分布の標準偏差を近似する。
+  // refit()では事後最頻値、refitWithSweeps()では指定回数だけ更新した点で計算する。
+  const auto numPlayers = games_.size();
   for (std::size_t player = 0; player < numPlayers; player++) {
-    double information = priorPrecision_;
+    double information = anchorPrecisions_[player];
     for (const Game& game : games_[player]) {
       const double expected = expectedScore(scaledRatings_[player] - scaledRatings_[game.opponent]);
       information += expected * (1.0 - expected);
@@ -125,12 +183,18 @@ void predictWholeHistoryAtCheckpoints(
   int interval,
   const std::vector<Match>& matches,
   double priorRatingDeviation,
+  const WholeHistoryCheckpointOptions& options,
   const WholeHistoryPredictionConsumer& consume
 ) {
   if (interval <= 0) {
     throw std::invalid_argument("Invalid whole-history evaluation interval");
   }
-  WholeHistoryEstimator estimator(numPlayers, priorRatingDeviation);
+  const auto& sweepsPerCheckpoint = options.sweepsPerCheckpoint;
+  if (sweepsPerCheckpoint && *sweepsPerCheckpoint < 1) {
+    throw std::invalid_argument("The number of whole-history sweeps must be positive");
+  }
+  // keptCheckpointsの検証はWholeHistoryEstimatorが行う（1以上）。
+  WholeHistoryEstimator estimator(numPlayers, priorRatingDeviation, options.keptCheckpoints);
   // 最後の評価時点より後の試合も含めて、添字に使う前に検証する。
   requireValidMatches(matches, static_cast<std::size_t>(numPlayers));
   std::vector<int> counts(static_cast<std::size_t>(numPlayers), 0);  // 各人の累積対戦数
@@ -147,7 +211,8 @@ void predictWholeHistoryAtCheckpoints(
     }
     estimator.addMatches({matches.begin() + added, matches.begin() + index + 1});
     added = index + 1;
-    const auto& estimates = estimator.refit();
+    const auto& estimates =
+      sweepsPerCheckpoint ? estimator.refitWithSweeps(*sweepsPerCheckpoint) : estimator.refit();
     for (int a = 0; a < numPlayers; a++) {
       for (int b = a + 1; b < numPlayers; b++) {
         consume(checkpoint, a, b, calculateWholeHistoryWinProbability(estimates[a], estimates[b]));

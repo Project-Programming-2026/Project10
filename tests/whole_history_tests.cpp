@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <tuple>
@@ -153,7 +154,7 @@ void testCheckpoints() {
   const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 51);
   const auto matches = generateMatches(abilities, 20, 10, 1.0, 52, 53);
   std::map<std::tuple<int, int, int>, double> predictions;
-  project10::ratings::predictWholeHistoryAtCheckpoints(numPlayers, interval, matches, 210.0,
+  project10::ratings::predictWholeHistoryAtCheckpoints(numPlayers, interval, matches, 210.0, {},
     [&predictions](int matchesPerPlayer, int playerA, int playerB, double probability) {
       require(predictions.insert({{matchesPerPlayer, playerA, playerB}, probability}).second,
               "Duplicate prediction");
@@ -172,12 +173,166 @@ void testCheckpoints() {
   }
 }
 
+// 回数を決めた更新：Aが1回勝つ2人で、1回の更新を手計算と照合する。
+// Aを先に更新し（Bは0のまま）、次にBを更新後のAに対して更新する。RDはその点のヘッセ行列から求める。
+void testOneSweepByHand() {
+  constexpr double priorRD = 210.0;
+  const double priorPrecision = std::pow(scaleFactor / priorRD, 2);
+  const double a = 0.5 / (priorPrecision + 0.25);
+  const double b = -logistic(-a) / (priorPrecision + logistic(a) * logistic(-a));
+  const double expected = logistic(a - b);
+  const double rd = scaleFactor / std::sqrt(priorPrecision + expected * (1.0 - expected));
+  WholeHistoryEstimator estimator(2, priorRD);
+  estimator.addMatches({{0, 0, 0, 1, 1}});
+  const auto estimates = estimator.refitWithSweeps(1);
+  require(std::abs(estimates[0].rating - (1500.0 + scaleFactor * a)) < 1e-9 &&
+          std::abs(estimates[1].rating - (1500.0 + scaleFactor * b)) < 1e-9,
+          "One sweep differs from the hand calculation");
+  require(std::abs(estimates[0].ratingDeviation - rd) < 1e-9 &&
+          std::abs(estimates[1].ratingDeviation - rd) < 1e-9,
+          "RD after one sweep differs from the Hessian formula");
+}
+
+// 回数を決めた更新は前回の解から続く（3回を2度 = 6回）。十分な回数でrefit()の解に一致する。
+void testSweepsContinueAndConverge() {
+  constexpr int numPlayers = 10;
+  const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 71);
+  const auto matches = generateMatches(abilities, 20, 1, 1.0, 72, 73);
+  WholeHistoryEstimator twice(numPlayers, 250.0);
+  WholeHistoryEstimator once(numPlayers, 250.0);
+  twice.addMatches(matches);
+  once.addMatches(matches);
+  twice.refitWithSweeps(3);
+  const auto split = twice.refitWithSweeps(3);
+  const auto joined = once.refitWithSweeps(6);
+  const auto converged = fit(numPlayers, 250.0, matches);
+  const auto many = once.refitWithSweeps(2000);
+  for (int player = 0; player < numPlayers; player++) {
+    require(split[player].rating == joined[player].rating &&
+            split[player].ratingDeviation == joined[player].ratingDeviation,
+            "Sweeps must continue from the previous solution");
+    require(std::abs(many[player].rating - converged[player].rating) < 1e-6 &&
+            std::abs(many[player].ratingDeviation - converged[player].ratingDeviation) < 1e-6,
+            "Many sweeps must reach the refit() solution");
+  }
+}
+
+// 評価時点ごとに回数を決めて更新する予測（保持する評価時点の数も指定）は、評価時点の間ごとに試合を
+// 追加してrefitWithSweepsを呼んだ結果と一致する。3時点あるので、古い試合の取り込みも通る。
+void testCheckpointsWithOptions() {
+  constexpr int numPlayers = 6;
+  constexpr int interval = 5;
+  constexpr int sweeps = 2;
+  constexpr int kept = 1;
+  const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 81);
+  const auto matches = generateMatches(abilities, 15, 5, 1.0, 82, 83);
+  std::map<std::tuple<int, int, int>, double> predictions;
+  project10::ratings::WholeHistoryCheckpointOptions options;
+  options.sweepsPerCheckpoint = sweeps;
+  options.keptCheckpoints = kept;
+  project10::ratings::predictWholeHistoryAtCheckpoints(numPlayers, interval, matches, 210.0, options,
+    [&predictions](int matchesPerPlayer, int playerA, int playerB, double probability) {
+      predictions[{matchesPerPlayer, playerA, playerB}] = probability;
+    });
+  require(predictions.size() == 3 * numPlayers * (numPlayers - 1) / 2, "Missing predictions");
+  WholeHistoryEstimator estimator(numPlayers, 210.0, kept);
+  const std::size_t perCheckpoint = interval * numPlayers / 2;
+  for (int checkpoint = interval; checkpoint <= 15; checkpoint += interval) {
+    const auto first = matches.begin() + static_cast<std::ptrdiff_t>((checkpoint / interval - 1) * perCheckpoint);
+    estimator.addMatches({first, first + static_cast<std::ptrdiff_t>(perCheckpoint)});
+    const auto estimates = estimator.refitWithSweeps(sweeps);
+    for (int a = 0; a < numPlayers; a++) {
+      for (int b = a + 1; b < numPlayers; b++) {
+        require(predictions.at({checkpoint, a, b}) ==
+                  project10::ratings::calculateWholeHistoryWinProbability(estimates[a], estimates[b]),
+                "Checkpoint with options differs from the estimator");
+      }
+    }
+  }
+}
+
+// 保持するまとまりの数を指定しても、取り込みが起きる前（と取り込んだ直後に返す値）は全試合を保持した場合と
+// 同じ。保持数がまとまりの数以上なら、ずっと同じ。
+void testWindowBeforeAbsorption() {
+  constexpr int numPlayers = 8;
+  const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 91);
+  const auto matches = generateMatches(abilities, 12, 4, 1.0, 92, 93);
+  const std::size_t perBatch = 4 * numPlayers / 2;
+  WholeHistoryEstimator full(numPlayers, 210.0);
+  WholeHistoryEstimator large(numPlayers, 210.0, 3);
+  WholeHistoryEstimator small(numPlayers, 210.0, 1);
+  for (std::size_t batch = 0; batch < 3; batch++) {
+    const auto first = matches.begin() + static_cast<std::ptrdiff_t>(batch * perBatch);
+    const std::vector<Match> games(first, first + static_cast<std::ptrdiff_t>(perBatch));
+    full.addMatches(games);
+    large.addMatches(games);
+    small.addMatches(games);
+    const auto expected = full.refitWithSweeps(2);
+    const auto same = large.refitWithSweeps(2);
+    const auto windowed = small.refitWithSweeps(2);
+    for (int player = 0; player < numPlayers; player++) {
+      require(same[player].rating == expected[player].rating &&
+              same[player].ratingDeviation == expected[player].ratingDeviation,
+              "A window covering all batches must equal the full history");
+      // 1つだけ保持する場合、2つ目のまとまりまでは取り込む前の値を返すので一致し、3つ目から変わりうる。
+      if (batch < 2) {
+        require(windowed[player].rating == expected[player].rating &&
+                windowed[player].ratingDeviation == expected[player].ratingDeviation,
+                "A window must not change estimates before absorption");
+      }
+    }
+  }
+}
+
+// 保持数1・各回1回の更新で、取り込みを2人の例の手計算と照合する。
+// まとまり1：Aが勝つ。まとまり2：Bが勝つ（推定後にまとまり1を取り込む）。まとまり3：Aが勝つ。
+void testWindowAbsorptionByHand() {
+  constexpr double priorRD = 210.0;
+  const double p = std::pow(scaleFactor / priorRD, 2);
+  const auto info = [](double d) { return logistic(d) * (1.0 - logistic(d)); };
+  // まとまり1の後（testOneSweepByHandと同じ）
+  const double a1 = 0.5 / (p + 0.25);
+  const double b1 = -logistic(-a1) / (p + info(a1));
+  // まとまり2の後：2試合（Aの勝ちと負け）で1回ずつ更新する
+  const double a2 = a1 + (-a1 * p + 1.0 - 2.0 * logistic(a1 - b1)) / (p + 2.0 * info(a1 - b1));
+  const double b2 = b1 + (-b1 * p + 1.0 - 2.0 * logistic(b1 - a2)) / (p + 2.0 * info(b1 - a2));
+  // まとまり1（Aの勝ち）を(a2, b2)の周りで取り込む
+  const double h = info(a2 - b2);
+  const double anchorA = (h * a2 + (1.0 - logistic(a2 - b2))) / (p + h);
+  const double anchorB = (h * b2 - logistic(b2 - a2)) / (p + h);
+  const double precision = p + h;
+  // まとまり3の後：保持しているのはまとまり2・3（Aの負けと勝ち）
+  const double a3 = a2 + (-(a2 - anchorA) * precision + 1.0 - 2.0 * logistic(a2 - b2)) /
+                           (precision + 2.0 * info(a2 - b2));
+  const double b3 = b2 + (-(b2 - anchorB) * precision + 1.0 - 2.0 * logistic(b2 - a3)) /
+                           (precision + 2.0 * info(b2 - a3));
+  const double rdA = scaleFactor / std::sqrt(precision + 2.0 * info(a3 - b3));
+  const double rdB = scaleFactor / std::sqrt(precision + 2.0 * info(b3 - a3));
+
+  WholeHistoryEstimator estimator(2, priorRD, 1);
+  estimator.addMatches({{0, 0, 0, 1, 1}});
+  estimator.refitWithSweeps(1);
+  estimator.addMatches({{1, 1, 0, 1, 0}});
+  estimator.refitWithSweeps(1);
+  estimator.addMatches({{2, 2, 0, 1, 1}});
+  const auto estimates = estimator.refitWithSweeps(1);
+  require(std::abs(estimates[0].rating - (1500.0 + scaleFactor * a3)) < 1e-9 &&
+          std::abs(estimates[1].rating - (1500.0 + scaleFactor * b3)) < 1e-9,
+          "Windowed ratings differ from the hand calculation");
+  require(std::abs(estimates[0].ratingDeviation - rdA) < 1e-9 &&
+          std::abs(estimates[1].ratingDeviation - rdB) < 1e-9,
+          "Windowed RD differs from the hand calculation");
+}
+
 void testInvalidInputs() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double infinity = std::numeric_limits<double>::infinity();
   rejects([] { WholeHistoryEstimator(0, 210.0); });
   for (const double invalid : {0.0, -1.0, nan, infinity}) {
     rejects([invalid] { WholeHistoryEstimator(2, invalid); });
+  }
+  for (const int invalid : {0, -1}) {
+    rejects([invalid] { WholeHistoryEstimator(2, 210.0, invalid); });
   }
   // 不正な試合は拒否し、それまでの状態を変えない。
   WholeHistoryEstimator estimator(2, 210.0);
@@ -194,17 +349,30 @@ void testInvalidInputs() {
           std::abs(after[1].rating - before[1].rating) < 1e-6,
           "Rejected matches must not be added");
 
+  for (const int invalid : {0, -1}) {
+    rejects([&estimator, invalid] { estimator.refitWithSweeps(invalid); });
+  }
+
   const auto ignore = [](int, int, int, double) {};
   const auto abilities = generateLatentParameters(4, 0.0, 1.0, 61);
   const auto matches = generateMatches(abilities, 4, 4, 1.0, 62, 63);
   using project10::ratings::predictWholeHistoryAtCheckpoints;
-  rejects([&matches, ignore] { predictWholeHistoryAtCheckpoints(4, 0, matches, 210.0, ignore); });
+  using project10::ratings::WholeHistoryCheckpointOptions;
+  rejects([&matches, ignore] { predictWholeHistoryAtCheckpoints(4, 0, matches, 210.0, {}, ignore); });
+  for (const int invalid : {0, -1}) {
+    WholeHistoryCheckpointOptions badSweeps;
+    badSweeps.sweepsPerCheckpoint = invalid;
+    rejects([&matches, ignore, badSweeps] { predictWholeHistoryAtCheckpoints(4, 2, matches, 210.0, badSweeps, ignore); });
+    WholeHistoryCheckpointOptions badWindow;
+    badWindow.keptCheckpoints = invalid;
+    rejects([&matches, ignore, badWindow] { predictWholeHistoryAtCheckpoints(4, 2, matches, 210.0, badWindow, ignore); });
+  }
   auto uneven = matches;
   uneven.push_back({99, 0, 0, 1, 1});  // 最後に0と1だけが1試合多い
-  rejects([&uneven, ignore] { predictWholeHistoryAtCheckpoints(4, 2, uneven, 210.0, ignore); });
+  rejects([&uneven, ignore] { predictWholeHistoryAtCheckpoints(4, 2, uneven, 210.0, {}, ignore); });
   auto selfMatch = matches;
   selfMatch.push_back({99, 0, 2, 2, 1});  // 最後の評価時点より後の自己対戦
-  rejects([&selfMatch, ignore] { predictWholeHistoryAtCheckpoints(4, 4, selfMatch, 210.0, ignore); });
+  rejects([&selfMatch, ignore] { predictWholeHistoryAtCheckpoints(4, 4, selfMatch, 210.0, {}, ignore); });
 }
 
 }  // namespace
@@ -217,6 +385,11 @@ int main() {
     testOrderAndDirection();
     testPriorAndExtremes();
     testCheckpoints();
+    testOneSweepByHand();
+    testSweepsContinueAndConverge();
+    testCheckpointsWithOptions();
+    testWindowBeforeAbsorption();
+    testWindowAbsorptionByHand();
     testInvalidInputs();
     std::cout << "Whole-history unit tests passed\n";
   } catch (const std::exception& error) {

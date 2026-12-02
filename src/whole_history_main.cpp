@@ -1,5 +1,9 @@
 // 全履歴推定で1試行分の予測CSVを出力する。
-// 使い方：project10_whole_history run_ID 事前分布のRD 出力ファイル名
+// 使い方：project10_whole_history run_ID 事前分布のRD 出力ファイル名 [--sweeps 回数] [--window 評価時点の数]
+// --sweepsを省くと、各評価時点で収束するまで推定し直す。指定すると、各評価時点で前の時点の解から
+// 全員の更新をその回数だけ行う（収束は確かめない軽い近似）。
+// --windowを指定すると、直近その数の評価時点の間の試合だけを保持し、古い試合は各人の正規分布へ
+// 取り込んで捨てる（固定ラグの近似）。省くと全試合を保持する。
 // 出力はruns/run_XXXX/直下で、既存のファイルは上書きしない。MSEは
 // project10_evaluateの--inputモードで共通の評価に通す。潜在能力と真の勝率は読まない。
 
@@ -15,6 +19,7 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -44,16 +49,38 @@ double parsePriorRatingDeviation(const std::string& text) {
   return value;
 }
 
+int parseCount(const std::string& option, const std::string& text) {
+  if (!std::regex_match(text, std::regex("[1-9][0-9]{0,5}"))) {
+    throw std::invalid_argument(option + "には1以上999999以下の整数を指定してください。");
+  }
+  return std::stoi(text);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    if (argc != 4) {
-      throw std::invalid_argument("使い方: project10_whole_history run_ID 事前分布のRD 出力ファイル名");
-    }
+    const std::string usage =
+      "使い方: project10_whole_history run_ID 事前分布のRD 出力ファイル名 [--sweeps 回数] [--window 評価時点の数]";
+    if (argc < 4 || argc % 2 != 0) throw std::invalid_argument(usage);
     const int runID = parseRunID(argv[1]);
     const double priorRatingDeviation = parsePriorRatingDeviation(argv[2]);
     const std::string outputName = argv[3];
+    // 省略可能な指定は「名前 値」の組で、それぞれ1回まで。
+    project10::ratings::WholeHistoryCheckpointOptions options;
+    for (int index = 4; index < argc; index += 2) {
+      const std::string option = argv[index];
+      std::optional<int>* target = nullptr;
+      if (option == "--sweeps") {
+        target = &options.sweepsPerCheckpoint;
+      } else if (option == "--window") {
+        target = &options.keptCheckpoints;
+      } else {
+        throw std::invalid_argument(usage);
+      }
+      if (*target) throw std::invalid_argument(option + "は1回だけ指定してください。");
+      *target = parseCount(option, argv[index + 1]);
+    }
     // run直下のファイル名だけを受け付け、パスや..は拒否する。
     if (!std::regex_match(outputName, std::regex("[A-Za-z0-9_][A-Za-z0-9_.-]*\\.csv")) ||
         outputName.find("..") != std::string::npos) {
@@ -89,8 +116,8 @@ int main(int argc, char** argv) {
       file << "run_id,matches_per_player,player_a,player_b,predicted_p_a_wins\n"
            << std::setprecision(std::numeric_limits<double>::max_digits10);
       project10::ratings::predictWholeHistoryAtCheckpoints(config.numPlayers, evaluation.interval,
-        matches, priorRatingDeviation, [&file, runID](int matchesPerPlayer, int playerA, int playerB,
-                                                      double probability) {
+        matches, priorRatingDeviation, options,
+        [&file, runID](int matchesPerPlayer, int playerA, int playerB, double probability) {
           file << runID << ',' << matchesPerPlayer << ',' << playerA << ',' << playerB << ','
                << probability << '\n';
         });
