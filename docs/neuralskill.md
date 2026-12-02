@@ -75,6 +75,20 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 従来のガウス分布モデルでは `--propagate` が局所伝播、`--weighted` が局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
 
+### CUDA を使った学習
+
+CUDA Toolkit を利用できる環境では、次の手順で CUDA 版をビルドする。
+
+```sh
+cmake -S . -B build/cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROJECT10_ENABLE_CUDA=ON
+cmake --build build/cuda --target project10_neuralskill
+./build/cuda/project10_neuralskill fit logistic --device auto
+```
+
+`--side` を併用すると先手・後手を使って学習する。`--device auto` は省略できる。CUDA を有効にしたビルドでは、ロジスティック版は20,000試合以上で、対戦者を共有しない試合を平均32試合以上まとめられる場合に CUDA を試す。CUDA で学習を完了できない場合は、初期状態から CPU で学習する。`--device cpu` と `--device cuda` では実行先を明示でき、後者で CUDA が利用できない場合はエラーになる。
+
+ロジスティック版は選手ごとの対戦順を保ち、互いに選手を共有しない試合の数値積分を倍精度で並列化する。モデルJSONの `training_backend` に `cpu` または `cuda` を記録する。プロビット版の学習と、学習済みモデルを使った予測は CPU で実行する。
+
 ### 入力の検証
 
 モデルJSONと `weights.csv` は通常のファイルだけを受け付け、シンボリックリンクとディレクトリを拒否する。

@@ -24,6 +24,7 @@ namespace {
 namespace fs = std::filesystem;
 using project10::ratings::NeuralSkillModel;
 using project10::ratings::RankNetModel;
+using project10::ratings::TrainingDevice;
 using project10::ratings::UpdateScope;
 using project10::ratings::WinCurve;
 using json = nlohmann::json;
@@ -33,6 +34,13 @@ WinCurve curveOf(std::string_view name) {
   if (name == "logistic") return WinCurve::Logistic;
   if (name == "neural") return WinCurve::Neural;
   throw std::invalid_argument("NeuralSkillの勝率曲線はprobit、logistic、neuralのいずれかです。");
+}
+
+TrainingDevice readTrainingDevice(std::string_view value) {
+  if (value == "auto") return TrainingDevice::Auto;
+  if (value == "cpu") return TrainingDevice::Cpu;
+  if (value == "cuda") return TrainingDevice::Cuda;
+  throw std::invalid_argument("--deviceにはauto、cpu、cudaのいずれかを指定してください。");
 }
 
 int readRunId() {
@@ -105,11 +113,25 @@ int main(int argc, char** argv) {
     const bool propagate = argc == 4 && std::string_view(argv[3]) == "--propagate";
     const bool weighted = argc == 4 && std::string_view(argv[3]) == "--weighted";
     const bool predict = (argc == 3 || propagate || weighted) && std::string_view(argv[1]) == "predict";
-    const bool usesSide = fit && argc == 4 && std::string_view(argv[3]) == "--side";
-    if ((!fit || (argc != 3 && !usesSide)) && !predict) {
+    if (!fit && !predict) {
       throw std::invalid_argument(
-        "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] または "
+        "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] [--device auto|cpu|cuda (logistic専用)] または "
         "predict <model.json> [--propagate|--weighted]");
+    }
+    bool usesSide = false;
+    std::optional<TrainingDevice> device;
+    if (fit) {
+      for (int i = 3; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option == "--side" && !usesSide) {
+          usesSide = true;
+        } else if (option == "--device" && !device && i + 1 < argc &&
+                   std::string_view(argv[2]) == "logistic") {
+          device = readTrainingDevice(argv[++i]);
+        } else {
+          throw std::invalid_argument("不正な学習オプションです: " + std::string(option));
+        }
+      }
     }
     const int runID = readRunId();
     const auto run = fs::path("runs") / project10::io::runDirectoryName(runID);
@@ -203,12 +225,13 @@ int main(int argc, char** argv) {
                                                               config.interval, matches, *ranknet);
       } else if (fit) {
         const auto result = project10::ratings::fitNeuralSkill(config.numPlayers, matches,
-                                                              model.curve, model.usesSide);
+          model.curve, model.usesSide, device.value_or(TrainingDevice::Auto));
         const auto& trained = result.model;
         logLoss = result.logLoss;
+        const auto* backend = result.usedCuda ? "cuda" : "cpu";
         const json saved{{"version", 1}, {"training_run", runID}, {"curve", name},
                          {"uses_side", trained.usesSide}, {"slope", trained.slope}, {"bend", trained.bend},
-                         {"side", trained.side}, {"training_log_loss", logLoss}};
+                         {"side", trained.side}, {"training_log_loss", logLoss}, {"training_backend", backend}};
         file << saved.dump(2) << '\n';
       } else {
         logLoss = project10::ratings::writeNeuralSkillPredictions(file, runID, config.numPlayers,

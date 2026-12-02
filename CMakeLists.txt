@@ -6,6 +6,19 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(PROJECT10_ENABLE_CUDA "Build CUDA support for NeuralSkill training" OFF)
+if(PROJECT10_ENABLE_CUDA)
+  include(CheckLanguage)
+  check_language(CUDA)
+  if(CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  else()
+    message(WARNING "CUDA compiler unavailable. Model training will use the CPU.")
+  endif()
+endif()
+
 # 同梱ヘッダーだけを使用し、構成時のダウンロードを行わない。
 add_library(project10_json INTERFACE)
 target_include_directories(project10_json SYSTEM INTERFACE
@@ -44,10 +57,15 @@ target_include_directories(project10_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 target_link_libraries(project10_core PRIVATE nlohmann_json::nlohmann_json)
+if(PROJECT10_ENABLE_CUDA AND CMAKE_CUDA_COMPILER)
+  target_sources(project10_core PRIVATE src/ratings/neuralskill_cuda.cu)
+  target_compile_definitions(project10_core PRIVATE PROJECT10_HAS_CUDA)
+  target_compile_options(project10_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+endif()
 if(MSVC)
-  target_compile_options(project10_core PRIVATE /W4 /utf-8)
+  target_compile_options(project10_core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8>")
 else()
-  target_compile_options(project10_core PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(project10_core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
 add_executable(project10 src/main.cpp)
