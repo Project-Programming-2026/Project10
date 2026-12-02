@@ -1,5 +1,6 @@
 #include "project10/ratings/neuralskillv2.hpp"
 #include "neuralskill_integration.hpp"
+#include "ranknet_training.hpp"
 #ifdef PROJECT10_HAS_CUDA
 #include "neuralskill_cuda.hpp"
 #endif
@@ -315,12 +316,8 @@ double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlaye
   return loss / matches.size();
 }
 
-namespace {
 namespace ranknet {
-
-using Features = std::array<double, RankNetModel::inputs>;
-using Weights = decltype(RankNetModel{}.weights);
-constexpr int sideIndex = RankNetModel::units * RankNetModel::stride;
+namespace {
 
 struct Player {
   TrueSkillRating rating;
@@ -329,15 +326,9 @@ struct Player {
 
   Features features() const {
     const double count = matches;
-    return {(2.0 * wins - count) / (count + 2.0), count / (count + 20.0),
-            (rating.mu - 25.0) / (25.0 / 3.0), rating.sigma / (25.0 / 3.0) - 1.0};
+    return {{(2.0 * wins - count) / (count + 2.0), count / (count + 20.0),
+             (rating.mu - 25.0) / (25.0 / 3.0), rating.sigma / (25.0 / 3.0) - 1.0}};
   }
-};
-
-struct Example {
-  Features first, second;
-  int outcome;
-  int condition;
 };
 
 void validate(const Match& match, int size, bool usesSide) {
@@ -356,29 +347,29 @@ void observe(Player& a, Player& b, int outcome) {
   ++b.matches;
 }
 
-double score(const Features& features, const Weights& weights, Weights* derivatives = nullptr) {
-  double result = 0.0;
-  for (int unit = 0; unit < RankNetModel::units; ++unit) {
-    const int offset = unit * RankNetModel::stride;
-    const auto bias = offset + RankNetModel::inputs;
-    const auto output = bias + 1;
-    double value = weights[bias];
-    for (int j = 0; j < RankNetModel::inputs; ++j) value += weights[offset + j] * features[j];
-    const double activation = std::tanh(value);
-    result += weights[output] * activation;
-    if (derivatives) {
-      const double factor = weights[output] * (1.0 - activation * activation);
-      for (int j = 0; j < RankNetModel::inputs; ++j) (*derivatives)[offset + j] = factor * features[j];
-      (*derivatives)[bias] = factor;
-      (*derivatives)[output] = activation;
+Weights trainCpu(const std::vector<Example>& train, const Weights& initial, std::mt19937_64& rng) {
+  auto state = startOptimizer(initial);
+  std::vector<std::size_t> indices(train.size());
+  std::iota(indices.begin(), indices.end(), 0);
+  for (int epoch = 0; epoch < epochs; ++epoch) {
+    std::shuffle(indices.begin(), indices.end(), rng);
+    for (std::size_t begin = 0; begin < indices.size(); begin += batchSize) {
+      const std::size_t end = std::min(begin + batchSize, indices.size());
+      Weights gradient{};
+      for (std::size_t i = begin; i < end; ++i) {
+        Weights partial;
+        exampleGradient(train[indices[i]], state.weights, partial.data());
+        for (int j = 0; j < weightCount; ++j) gradient[j] += partial[j];
+      }
+      advanceBatch(state);
+      for (int j = 0; j < weightCount; ++j)
+        updateWeight(state, j, gradient[j], static_cast<int>(end - begin), epoch,
+                     state.firstDecay, state.secondDecay);
     }
   }
-  return result;
-}
-
-double prob(double logit) {
-  const double ratio = std::exp(-std::abs(logit));
-  return (logit >= 0.0 ? 1.0 : ratio) / (1.0 + ratio);
+  Weights weights;
+  std::copy_n(state.weights, weightCount, weights.begin());
+  return weights;
 }
 
 double loss(double logit, int outcome) {
@@ -389,7 +380,7 @@ double loss(double logit, int outcome) {
 }
 }
 
-RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches, bool usesSide) {
+RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches, bool usesSide, TrainingDevice device) {
   if (numPlayers < 2 || matches.empty()) throw std::invalid_argument("RankNetの学習データが空です。");
   std::vector<ranknet::Player> players(numPlayers);
   std::vector<ranknet::Example> train;
@@ -407,44 +398,24 @@ RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches, bool us
   std::mt19937_64 rng(20261125);
   std::uniform_real_distribution<double> uniform(-0.25, 0.25);
   for (int i = 0; i < ranknet::sideIndex; ++i) model.weights[i] = uniform(rng);
-  ranknet::Weights momentum{}, squared{};
-  std::vector<std::size_t> indices(train.size());
-  std::iota(indices.begin(), indices.end(), 0);
-  constexpr std::size_t batchSize = 128;
-  double firstDecay = 1.0, secondDecay = 1.0;
-  for (int epoch = 0; epoch < 30; ++epoch) {
-    std::shuffle(indices.begin(), indices.end(), rng);
-    const double rate = epoch < 18 ? 0.008 : 0.004;
-    for (std::size_t begin = 0; begin < indices.size(); begin += batchSize) {
-      const std::size_t end = std::min(begin + batchSize, indices.size());
-      ranknet::Weights gradient{};
-      for (std::size_t i = begin; i < end; ++i) {
-        const auto& example = train[indices[i]];
-        ranknet::Weights first{}, second{};
-        const double a = ranknet::score(example.first, model.weights, &first);
-        const double b = ranknet::score(example.second, model.weights, &second);
-        const double error = ranknet::prob(a - b + example.condition * model.weights[ranknet::sideIndex]) - example.outcome;
-        for (int j = 0; j < ranknet::sideIndex; ++j) gradient[j] += error * (first[j] - second[j]);
-        gradient[ranknet::sideIndex] += error * example.condition;
-      }
-      firstDecay *= 0.9;
-      secondDecay *= 0.999;
-      for (std::size_t j = 0; j < gradient.size(); ++j) {
-        const double value = gradient[j] / static_cast<double>(end - begin) + 1e-5 * model.weights[j];
-        momentum[j] = 0.9 * momentum[j] + 0.1 * value;
-        squared[j] = 0.999 * squared[j] + 0.001 * value * value;
-        model.weights[j] -= rate * (momentum[j] / (1.0 - firstDecay)) /
-          (std::sqrt(squared[j] / (1.0 - secondDecay)) + 1e-8);
-      }
-    }
+  std::optional<ranknet::Weights> gpuWeights;
+#ifdef PROJECT10_HAS_CUDA
+  // 小さなネットワークでは、CUDAがCPUより速くなるとは限らない。
+  if (device == TrainingDevice::Cuda) gpuWeights = ranknet::trainCuda(train, model.weights, rng);
+#endif
+  if (gpuWeights) {
+    model.weights = *gpuWeights;
+  } else {
+    if (device == TrainingDevice::Cuda) throw std::runtime_error("RankNetのCUDA学習を利用できません。");
+    model.weights = ranknet::trainCpu(train, model.weights, rng);
   }
   double sum = 0.0;
   for (const auto& row : train) {
-    const double logit = ranknet::score(row.first, model.weights) - ranknet::score(row.second, model.weights) +
-                         row.condition * model.weights[ranknet::sideIndex];
+    const double logit = ranknet::score(row.first, model.weights.data()) -
+      ranknet::score(row.second, model.weights.data()) + row.condition * model.weights[ranknet::sideIndex];
     sum += ranknet::loss(logit, row.outcome);
   }
-  return {model, sum / train.size()};
+  return {model, sum / train.size(), gpuWeights.has_value()};
 }
 
 double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, int interval,
@@ -466,8 +437,8 @@ double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, 
     ranknet::validate(match, numPlayers, model.usesSide);
     auto& a = players[match.playerA];
     auto& b = players[match.playerB];
-    const double logit = ranknet::score(a.features(), model.weights) -
-      ranknet::score(b.features(), model.weights) + match.condition * side;
+    const double logit = ranknet::score(a.features(), model.weights.data()) -
+      ranknet::score(b.features(), model.weights.data()) + match.condition * side;
     sum += ranknet::loss(logit, match.resultA);
     ranknet::observe(a, b, match.resultA);
     if (++processed % checkpoint != 0) continue;
@@ -476,7 +447,7 @@ double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, 
     scores.reserve(numPlayers);
     for (const auto& player : players) {
       if (player.matches != expected) throw std::invalid_argument("評価時点で各人の対戦数が揃っていません。");
-      scores.push_back(ranknet::score(player.features(), model.weights));
+      scores.push_back(ranknet::score(player.features(), model.weights.data()));
     }
     for (int i = 0; i < numPlayers; ++i) {
       for (int j = i + 1; j < numPlayers; ++j) {
