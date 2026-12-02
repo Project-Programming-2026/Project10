@@ -61,9 +61,10 @@ foreach(rows IN ITEMS "0,0,0,1,1\n" "0,0,0,0,1\n" "0,0,0,1,1,\n"
   endif()
 endforeach()
 
-set(NEURALSKILL_CURVES probit logistic neural)
+set(NEURALSKILL_CURVES probit logistic)
 include("${CMAKE_CURRENT_LIST_DIR}/neuralskill.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/neuralskill_inputs.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/neuralskill_ranknet.cmake")
 set(unbalanced "${header}")
 foreach(i RANGE 0 9)
   math(EXPR period "${i}/6")

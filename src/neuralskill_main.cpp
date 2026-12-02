@@ -1,7 +1,7 @@
 #include "project10/io/config.hpp"
 #include "project10/io/csv.hpp"
 #include "project10/io/run_lock.hpp"
-#include "project10/ratings/neuralskill.hpp"
+#include "project10/ratings/neuralskillv2.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +13,7 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -22,6 +23,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using project10::ratings::NeuralSkillModel;
+using project10::ratings::RankNetModel;
 using project10::ratings::UpdateScope;
 using project10::ratings::WinCurve;
 using json = nlohmann::json;
@@ -66,11 +68,16 @@ json readModel(const fs::path& path) {
     return true;
   });
   if (file.bad()) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
-  if (!saved.is_object() || !saved.at("curve").is_string() || !saved.at("uses_side").is_boolean()) {
+  if (!saved.is_object() || !saved.at("uses_side").is_boolean() ||
+      (!saved.contains("weights") && !saved.at("curve").is_string())) {
     throw std::invalid_argument("NeuralSkillのモデルの項目の型が不正です。");
   }
   for (const auto* field : {"slope", "bend", "side", "training_log_loss"}) {
-    if (std::string_view(field) == "training_log_loss" && !saved.contains(field)) continue;
+    if (std::string_view(field) == "training_log_loss") {
+      if (!saved.contains(field)) continue;
+    } else if (saved.contains("weights")) {
+      continue;
+    }
     const auto& value = saved.at(field);
     if (!value.is_number() || !std::isfinite(value.get<double>())) {
       throw std::invalid_argument(std::string("NeuralSkillのモデルの") + field + "は有限な数値で指定してください。");
@@ -113,18 +120,49 @@ int main(int argc, char** argv) {
     const project10::io::RunLock lock(lockPath);
     const auto config = project10::io::loadTrueSkillConfig(runID);
     NeuralSkillModel model;
+    std::optional<RankNetModel> ranknet;
     std::string name = argv[2];
     if (fit) {
-      model.curve = curveOf(name);
-      model.usesSide = usesSide;
+      if (name == "neural") {
+        ranknet.emplace();
+        ranknet->usesSide = usesSide;
+      } else {
+        model.curve = curveOf(name);
+        model.usesSide = usesSide;
+      }
     } else {
       const auto saved = readModel(argv[2]);
       if (readModelInteger(saved, "version") != 1 || readModelInteger(saved, "training_run") == runID) {
         throw std::invalid_argument("対応する版のモデルを使用し、学習runと評価runを分けてください。");
       }
-      name = saved.at("curve").get<std::string>();
-      model = {curveOf(name), saved.at("uses_side").get<bool>(), saved.at("slope").get<double>(),
-               saved.at("bend").get<double>(), saved.at("side").get<double>()};
+      const bool isRankNet = saved.contains("weights");
+      if (saved.contains("algorithm") && saved.at("algorithm") != (isRankNet ? "ranknet" : "neuralskill")) {
+        throw std::invalid_argument("モデルの種類と保存されたパラメータが一致しません。");
+      }
+      if (isRankNet) {
+        const auto& weights = saved.at("weights");
+        if (!weights.is_array() || weights.size() != RankNetModel{}.weights.size()) {
+          throw std::invalid_argument("RankNetのモデルの重みの数が不正です。");
+        }
+        for (const auto& weight : weights) {
+          if (!weight.is_number() || !std::isfinite(weight.get<double>())) {
+            throw std::invalid_argument("RankNetのモデルの重みは有限な数値で指定してください。");
+          }
+        }
+        if (!saved.at("uses_trueskill").is_boolean() || !saved.at("uses_trueskill").get<bool>()) {
+          throw std::invalid_argument("TrueSkillの特徴を使う改良版RankNetのモデルが必要です。");
+        }
+        ranknet.emplace(RankNetModel{weights.get<decltype(RankNetModel{}.weights)>(),
+                                    saved.at("uses_side").get<bool>()});
+        name = "neural";
+      } else {
+        name = saved.at("curve").get<std::string>();
+        model = {curveOf(name), saved.at("uses_side").get<bool>(), saved.at("slope").get<double>(),
+                 saved.at("bend").get<double>(), saved.at("side").get<double>()};
+      }
+    }
+    if (ranknet && (propagate || weighted)) {
+      throw std::invalid_argument("RankNetでは--propagateと--weightedを使用できません。");
     }
     const auto suffix = weighted ? "_weighted" : propagate ? "_linked" : "";
     const auto filename = "neuralskill_" + name + suffix + (fit ? ".json" : ".csv");
@@ -135,7 +173,7 @@ int main(int argc, char** argv) {
     project10::io::validatePlayersCsv((run / "players.csv").string(), config.numPlayers);
     auto matches = project10::io::readMatchesCsv(
       (run / "matches.csv").string(), config.numPlayers, config.matchesPerPlayer, config.period);
-    if (model.usesSide) {
+    if (ranknet ? ranknet->usesSide : model.usesSide) {
       const auto path = run / "conditions.csv";
       if (!fs::is_regular_file(fs::symlink_status(path))) {
         throw std::runtime_error("先後を使うNeuralSkillにはconditions.csvが必要です。");
@@ -151,7 +189,19 @@ int main(int argc, char** argv) {
     try {
       std::ofstream file(temporary);
       if (!file) throw std::runtime_error("NeuralSkillの一時ファイルを開けません。");
-      if (fit) {
+      if (ranknet && fit) {
+        const auto result = project10::ratings::fitRankNet(config.numPlayers, matches,
+                                                           ranknet->usesSide);
+        logLoss = result.logLoss;
+        const json saved{{"version", 1}, {"algorithm", "ranknet"}, {"training_run", runID},
+                         {"curve", "neural"},
+                         {"weights", result.model.weights}, {"uses_side", ranknet->usesSide},
+                         {"uses_trueskill", true}, {"training_log_loss", logLoss}};
+        file << saved.dump(2) << '\n';
+      } else if (ranknet) {
+        logLoss = project10::ratings::writeRankNetPredictions(file, runID, config.numPlayers,
+                                                              config.interval, matches, *ranknet);
+      } else if (fit) {
         const auto result = project10::ratings::fitNeuralSkill(config.numPlayers, matches,
                                                               model.curve, model.usesSide);
         const auto& trained = result.model;

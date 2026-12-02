@@ -1,5 +1,5 @@
 #include "project10/io/csv.hpp"
-#include "project10/ratings/neuralskill.hpp"
+#include "project10/ratings/neuralskillv2.hpp"
 #include "project10/ratings/trueskill.hpp"
 
 #include <array>
@@ -288,6 +288,54 @@ void testNeuralSkill() {
   require(std::abs(pairProbability(compare(UpdateScope::Linked)) - pairProbability(linked)) > 1e-4);
 }
 
+void testRankNet() {
+  const std::vector<Match> matches{{0, 0, 0, 1, 1, 1}, {1, 0, 2, 3, 0, -1},
+                                   {2, 0, 0, 2, 1, 1}, {3, 0, 3, 1, 1, 1}};
+  for (bool side : {false, true}) {
+    const auto fit = fitRankNet(4, matches, side);
+    require(std::isfinite(fit.logLoss) && fit.logLoss < std::log(2.0));
+    require(fit.model.usesSide == side);
+    std::ostringstream prefix, full, repeated;
+    writeRankNetPredictions(prefix, 2, 4, 1, {matches[0], matches[1]}, fit.model);
+    near(writeRankNetPredictions(full, 2, 4, 1, matches, fit.model), fit.logLoss);
+    const auto refit = fitRankNet(4, matches, side);
+    require(refit.model.weights == fit.model.weights);
+    writeRankNetPredictions(repeated, 2, 4, 1, matches, refit.model);
+    require(full.str().substr(0, prefix.str().size()) == prefix.str());
+    require(repeated.str() == full.str());
+    require((full.str().find("player_a,player_b,z,") != std::string::npos) == side);
+  }
+  RankNetModel constant;
+  constant.usesSide = true;
+  constant.weights.back() = std::log(3.0);
+  std::ostringstream probabilities;
+  writeRankNetPredictions(probabilities, 2, 4, 1, {matches[0], matches[1]}, constant);
+  for (const auto& [condition, expected] : std::array<std::pair<int, long double>, 2>{{{1, 0.75L}, {-1, 0.25L}}}) {
+    const auto key = "2,1,0,1," + std::to_string(condition) + ",";
+    const auto pos = probabilities.str().find(key);
+    require(pos != std::string::npos);
+    near(std::stod(probabilities.str().substr(pos + key.size())), expected);
+  }
+  rejects([&] { fitRankNet(1, matches, false); });
+  rejects([&] { fitRankNet(4, {}, false); });
+  auto invalid = matches;
+  invalid.front().playerB = 0;
+  rejects([&] { fitRankNet(4, invalid, false); });
+  invalid = matches;
+  invalid.front().condition = 0;
+  rejects([&] { fitRankNet(4, invalid, true); });
+  std::ostringstream rejected;
+  constant.weights.front() = std::numeric_limits<double>::quiet_NaN();
+  rejects([&] { writeRankNetPredictions(rejected, 2, 4, 1, matches, constant); });
+  constant.weights.front() = 0;
+  rejects([&] { writeRankNetPredictions(rejected, 2, 4, 0, matches, constant); });
+  invalid = matches;
+  invalid[1] = {1, 0, 0, 1, 1, 1};
+  rejects([&] { writeRankNetPredictions(rejected, 2, 4, 1, invalid, constant); });
+  rejected.setstate(std::ios::badbit);
+  rejects([&] { writeRankNetPredictions(rejected, 2, 4, 1, matches, constant); });
+}
+
 struct ReferenceProjection {
   long double mass, mean, variance;
 };
@@ -414,6 +462,7 @@ int main(int argc, char** argv) {
     testTail();
     testCsv(std::filesystem::path(argv[1]) / "trueskill-unit.csv");
     testNeuralSkill();
+    testRankNet();
     testNeuralIntegration();
     std::cout << "TrueSkillの数値・CSV検証に成功しました。\n";
   } catch (const std::exception& error) {

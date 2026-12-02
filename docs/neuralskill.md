@@ -6,6 +6,9 @@
 
 ## 勝率と更新
 
+この節と次の比較表は従来のガウス実力分布を使うモデルを説明する。
+新規の `fit neural` は後述の改良版RankNetを学習する。保存済みの従来モデルも予測に使用できる。
+
 独立な2選手のガウス実力分布を用いる逐次推定は、[TrueSkill原論文](https://proceedings.neurips.cc/paper_files/paper/2006/file/f44ee263952e65b3610b8ba51229d1f9-Paper.pdf)の§2–3に基づく。
 実力差を試合ノイズの標準偏差で尺度化した値に、先後を使う場合は学習した先手効果を足し、入力 `x` とする。
 NeuralSkillは `Phi(a((1-b)x+b*tanh(x)))` を勝率曲線とし、`a>0`、`0<=b<=0.95` の範囲で学習する。
@@ -66,24 +69,76 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 ## CLI
 
 `project10_neuralskill fit <probit|logistic|neural> [--side]` は標準入力から学習run IDを読み、
-モデルを `runs/run_XXXX/neuralskill_曲線名.json` に保存する。
+モデルを `runs/run_XXXX/neuralskill_曲線名.json` に保存する。`neural` は改良版RankNetに固定する。
 `project10_neuralskill predict <model.json> [--propagate|--weighted]` は評価run IDを読み、
 既存の共通評価器に互換のCSVを保存する。
-`--propagate` は局所伝播、`--weighted` は局所伝播と重み付けを有効にする。
+従来のガウス分布モデルでは `--propagate` が局所伝播、`--weighted` が局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
 
 ### 入力の検証
 
-モデルJSONと `weights.csv` は通常のファイルに限定し、シンボリックリンクは拒否する。
-モデルのルートはオブジェクトとし、入れ子を含む重複キーを拒否する。
-`version` は整数1、`training_run` は0〜INT_MAXの整数、`curve` は文字列、`uses_side` は真偽値として確認する。
-`slope`・`bend`・`side` と、存在する場合の `training_log_loss` は有限な数値とする。真偽値や小数を整数へ変換して受理しない。
-重みは共通CSV処理で読み、試合ID・順序・行数を対戦履歴と照合する。試合IDの `-0`・小数・符号付き表記を拒否し、重みは有限かつ `0<w<=4` に限定する。
-数値はclassicロケールで解析し、LF・CRLFに対応する。読み取りエラーは成功として扱わない。
+モデルJSONと `weights.csv` は通常のファイルだけを受け付け、シンボリックリンクとディレクトリを拒否する。
+JSONのルートはオブジェクトとし、入れ子を含む重複キーを拒否する。
+`version` は整数の1、`training_run` は0以上かつ `int` の範囲内の整数、`uses_side` は真偽値で指定する。
+ガウス分布モデルの `curve` は文字列、`slope`・`bend`・`side` は有限な数値で指定する。
+RankNetの `weights` は37個の有限な数値、`uses_trueskill` は真偽値の `true` とする。
+旧RankNetモデルでは `algorithm` と `curve` を省略できる。
+任意項目の `training_log_loss` も有限な数値とし、真偽値や文字列から数値への変換は行わない。
+
+`weights.csv` は共通CSV読み込み処理を使い、ロケールを固定して読み込む。
+`match_id` は符号・空白・小数点のない非負整数とし、対戦履歴と順序・件数を一致させる。
+`weight` は `0 < w <= 4` の有限な数値に限り、読み込み中のエラーも検出する。
 
 ### CLIテスト
 
-`tests/neuralskill.cmake` と `tests/neuralskill_inputs.cmake` を既存の `cli_trueskill` から実行する。
-3曲線・先後の使用あり／なしの学習、モデル保存・読み込み、通常・局所伝播・重み付き予測、共通MSE評価まで確認する。
-既存出力の保護と予測の再現性に加え、不正な引数・JSONの型と重複キー・重みCSV・ファイル種別を検証し、失敗時に予測CSVやロックが残らないことも確認する。
+`tests/neuralskill.cmake`・`tests/neuralskill_inputs.cmake`・`tests/neuralskill_ranknet.cmake` を既存の `cli_trueskill` から実行する。
+プロビット・ロジスティックとRankNetの学習・モデル保存・予測を、先後の使用あり／なしの両方で確認し、予測CSVを共通MSE評価器へ渡す。
+既存出力の保護、RankNetの再学習の再現性、旧RankNet・ガウス分布版NeuralSkillモデルの互換性、RankNetと局所伝播・重み付けの併用拒否も確認する。
+不正なJSON型、重複キー、ファイル種別、CSVの不正な整数も拒否することを確認する。
 実行例は `ctest --test-dir build/dev -R '^cli_trueskill$' --output-on-failure`。テスト用の入力と出力はビルド領域の専用作業先に保存する。
+
+## RankNetの統合
+
+`project10_neuralskill fit neural` はTrueSkillの特徴を使う改良版RankNetを学習する。
+RankNetのモデル型と関数は `neuralskillv2.hpp` に分ける。
+このヘッダーは初期実装の `neuralskill.hpp` を読み込み、共通APIも利用できる。
+計算処理は既存の `neuralskill.cpp` にまとめ、RankNet用のコンパイル対象を追加しない。
+初期実装のCMakeLists.txtを変更せずにビルドできる。
+
+[RankNet](https://www.microsoft.com/en-us/research/publication/learning-to-rank-using-gradient-descent/)は
+2人の特徴を同じネットワークに入力し、出力スコアの差をシグモイドに入れてAの勝率を求める。
+各選手の過去の勝率と試合数にTrueSkillの平均と標準偏差を加えて学習する。
+特徴には各試合より前に観測した勝敗だけを使う。
+隠れ層6ユニット・30エポック・128件のミニバッチという既存RankNetの学習条件は維持する。
+
+```sh
+project10_neuralskill fit neural
+project10_neuralskill fit neural --side
+project10_neuralskill predict runs/run_XXXX/neuralskill_neural.json
+```
+
+各コマンドは標準入力からrun IDを読む。学習時はそのrunに `neuralskill_neural.json` を保存する。
+予測時は学習とは別のrunを指定し、そのrunに `neuralskill_neural.csv` を保存する。
+`--side` を付けて学習したモデルでは、予測時も `conditions.csv` を読み、先後別の勝率を出力する。
+既存のモデルと予測CSVは上書きしない。
+
+新たに保存するRankNetモデルには `algorithm: "ranknet"` を記録する。
+旧 `project10_ranknet` が保存した、この項目のない改良版モデルも読み込める。基礎版モデルは拒否する。
+RankNetにはNeuralSkillの局所伝播・重み付けを適用せず、`--propagate` と `--weighted` はエラーにする。
+
+採用は[2026年11月25日のRankNet比較記録](https://github.com/Project-Programming-2026/Project10/tree/2b159b410dbce4ab16861ff6c722136dad97e4e7/experiments/neuralskill-ranknet-20261125)に基づく。
+実験ファイルはコミット `2b159b4` の履歴から参照する。
+学習runは1300・1310・1320、評価runは各学習runの次の8件である。
+コード版、全シード、入力・モデル・予測・評価CSVの保存物と再生成手順は同記録を参照する。
+各条件8試行の200試合時点の平均MSEは次のとおり。
+基礎版は勝率と試合数だけを入力し、改良版はTrueSkillの特徴も入力する。
+
+| 条件 | 基礎版 | 改良版 |
+| --- | ---: | ---: |
+| プロビット生成・先手有利なし | 0.00268553 | 0.00220765 |
+| ロジスティック生成・先手有利なし | 0.00269800 | 0.00217837 |
+| プロビット生成・先手有利あり | 0.00334849 | 0.00365664 |
+
+この3条件を等しく重み付けした平均MSEは改良版が約7.9%低い。
+先手有利ありの条件では約9.2%悪化しており、すべての条件で優れるという結論ではない。
+この比較はRankNetの基礎版と改良版の選択に用いたもので、従来のNeuralSkillより優れることを示していない。
