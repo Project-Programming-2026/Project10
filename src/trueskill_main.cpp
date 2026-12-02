@@ -1,12 +1,12 @@
 #include "project10/io/config.hpp"
 #include "project10/io/csv.hpp"
+#include "project10/io/rating_cli.hpp"
 #include "project10/io/run_lock.hpp"
 #include "project10/ratings/trueskill.hpp"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -59,10 +59,10 @@ int main(int argc, char** argv) {
     if (!(parser >> runID) || runID < 0 || !(parser >> std::ws).eof()) {
       throw std::invalid_argument("run IDが不正です。0以上の整数を入力してください。");
     }
+    const int runID = project10::io::resolveOrPromptRunID(options);
     const auto dir = fs::path("runs") / project10::io::runDirectoryName(runID);
-    if (fs::is_symlink(dir) || !fs::is_directory(dir)) {
+    if (fs::is_symlink(dir) || !fs::is_directory(dir))
       throw std::runtime_error("実行結果の保存先が通常のディレクトリではありません。");
-    }
     const auto lockPath = fs::path("runs") / ("." + dir.filename().string() + ".lock");
     const project10::io::RunLock lock(lockPath);
     const auto config = project10::io::loadTrueSkillConfig(runID);
