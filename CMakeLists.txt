@@ -28,6 +28,7 @@ add_library(project10_core
   src/evaluation/online.cpp
   src/evaluation/reference.cpp
   src/ratings/trueskill.cpp
+  src/ratings/neuralskill.cpp
   src/evaluation/run.cpp
   src/evaluation/files.cpp
   src/evaluation/reuse.cpp
@@ -51,6 +52,8 @@ add_executable(project10_evaluate src/evaluate_main.cpp)
 target_link_libraries(project10_evaluate PRIVATE project10_core)
 add_executable(project10_trueskill src/trueskill_main.cpp)
 target_link_libraries(project10_trueskill PRIVATE project10_core)
+add_executable(project10_neuralskill src/neuralskill_main.cpp)
+target_link_libraries(project10_neuralskill PRIVATE project10_core nlohmann_json::nlohmann_json)
 add_executable(project10_glicko src/glicko_main.cpp)
 target_link_libraries(project10_glicko PRIVATE project10_core)
 add_library(project10_plotting src/evaluation/plot.cpp)
@@ -68,6 +71,7 @@ if(MSVC)
   target_compile_options(project10 PRIVATE /utf-8)
   target_compile_options(project10_evaluate PRIVATE /utf-8)
   target_compile_options(project10_trueskill PRIVATE /utf-8)
+  target_compile_options(project10_neuralskill PRIVATE /utf-8)
   target_compile_options(project10_glicko PRIVATE /utf-8)
   target_compile_options(project10_plotting PRIVATE /W4 /utf-8)
   target_compile_options(project10_plot PRIVATE /utf-8)
