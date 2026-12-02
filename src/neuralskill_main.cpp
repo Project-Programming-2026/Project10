@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -17,6 +18,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using project10::ratings::NeuralSkillModel;
+using project10::ratings::RankNetModel;
 using project10::ratings::UpdateScope;
 using project10::ratings::WinCurve;
 using json = nlohmann::json;
@@ -87,10 +89,16 @@ int main(int argc, char** argv) {
     const project10::io::RunLock lock(lockPath);
     const auto config = project10::io::loadTrueSkillConfig(runID);
     NeuralSkillModel model;
+    std::optional<RankNetModel> ranknet;
     std::string name = argv[2];
     if (fit) {
-      model.curve = curveOf(name);
-      model.usesSide = usesSide;
+      if (name == "neural") {
+        ranknet.emplace();
+        ranknet->usesSide = usesSide;
+      } else {
+        model.curve = curveOf(name);
+        model.usesSide = usesSide;
+      }
     } else {
       std::ifstream file(argv[2]);
       if (!file) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
@@ -98,9 +106,29 @@ int main(int argc, char** argv) {
       if (saved.at("version").get<int>() != 1 || saved.at("training_run").get<int>() == runID) {
         throw std::invalid_argument("対応する版のモデルを使用し、学習runと評価runを分けてください。");
       }
-      name = saved.at("curve").get<std::string>();
-      model = {curveOf(name), saved.at("uses_side").get<bool>(), saved.at("slope").get<double>(),
-               saved.at("bend").get<double>(), saved.at("side").get<double>()};
+      const bool isRankNet = saved.contains("weights");
+      if (saved.contains("algorithm") && saved.at("algorithm") != (isRankNet ? "ranknet" : "neuralskill")) {
+        throw std::invalid_argument("モデルの種類と保存されたパラメータが一致しません。");
+      }
+      if (isRankNet) {
+        const auto& weights = saved.at("weights");
+        if (!weights.is_array() || weights.size() != RankNetModel{}.weights.size()) {
+          throw std::invalid_argument("RankNetのモデルの重みの数が不正です。");
+        }
+        if (!saved.at("uses_trueskill").get<bool>()) {
+          throw std::invalid_argument("TrueSkillの特徴を使う改良版RankNetのモデルが必要です。");
+        }
+        ranknet.emplace(RankNetModel{weights.get<decltype(RankNetModel{}.weights)>(),
+                                    saved.at("uses_side").get<bool>()});
+        name = "neural";
+      } else {
+        name = saved.at("curve").get<std::string>();
+        model = {curveOf(name), saved.at("uses_side").get<bool>(), saved.at("slope").get<double>(),
+                 saved.at("bend").get<double>(), saved.at("side").get<double>()};
+      }
+    }
+    if (ranknet && (propagate || weighted)) {
+      throw std::invalid_argument("RankNetでは--propagateと--weightedを使用できません。");
     }
     const auto suffix = weighted ? "_weighted" : propagate ? "_linked" : "";
     const auto filename = "neuralskill_" + name + suffix + (fit ? ".json" : ".csv");
@@ -111,7 +139,7 @@ int main(int argc, char** argv) {
     project10::io::validatePlayersCsv((run / "players.csv").string(), config.numPlayers);
     auto matches = project10::io::readMatchesCsv(
       (run / "matches.csv").string(), config.numPlayers, config.matchesPerPlayer, config.period);
-    if (model.usesSide) {
+    if (ranknet ? ranknet->usesSide : model.usesSide) {
       const auto path = run / "conditions.csv";
       if (!fs::is_regular_file(fs::symlink_status(path))) {
         throw std::runtime_error("先後を使うNeuralSkillにはconditions.csvが必要です。");
@@ -126,7 +154,19 @@ int main(int argc, char** argv) {
     try {
       std::ofstream file(temporary);
       if (!file) throw std::runtime_error("NeuralSkillの一時ファイルを開けません。");
-      if (fit) {
+      if (ranknet && fit) {
+        const auto result = project10::ratings::fitRankNet(config.numPlayers, matches,
+                                                           ranknet->usesSide);
+        logLoss = result.logLoss;
+        const json saved{{"version", 1}, {"algorithm", "ranknet"}, {"training_run", runID},
+                         {"curve", "neural"},
+                         {"weights", result.model.weights}, {"uses_side", ranknet->usesSide},
+                         {"uses_trueskill", true}, {"training_log_loss", logLoss}};
+        file << saved.dump(2) << '\n';
+      } else if (ranknet) {
+        logLoss = project10::ratings::writeRankNetPredictions(file, runID, config.numPlayers,
+                                                              config.interval, matches, *ranknet);
+      } else if (fit) {
         const auto result = project10::ratings::fitNeuralSkill(config.numPlayers, matches,
                                                               model.curve, model.usesSide);
         const auto& trained = result.model;

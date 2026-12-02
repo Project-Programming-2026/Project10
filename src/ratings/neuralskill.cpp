@@ -7,7 +7,9 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <stdexcept>
 
 namespace project10::ratings {
@@ -341,6 +343,184 @@ double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlaye
   }
   if (!output) throw std::runtime_error("NeuralSkillの予測CSVを書き込めません。");
   return loss / matches.size();
+}
+
+namespace {
+namespace ranknet {
+
+using Features = std::array<double, RankNetModel::inputs>;
+using Weights = decltype(RankNetModel{}.weights);
+constexpr int sideIndex = RankNetModel::units * RankNetModel::stride;
+
+struct Player {
+  TrueSkillRating rating;
+  int matches = 0;
+  int wins = 0;
+
+  Features features() const {
+    const double count = matches;
+    return {(2.0 * wins - count) / (count + 2.0), count / (count + 20.0),
+            (rating.mu - 25.0) / (25.0 / 3.0), rating.sigma / (25.0 / 3.0) - 1.0};
+  }
+};
+
+struct Example {
+  Features first, second;
+  int outcome;
+  int condition;
+};
+
+void validate(const Match& match, int size, bool usesSide) {
+  if (match.playerA < 0 || match.playerA >= size || match.playerB < 0 || match.playerB >= size ||
+      match.playerA == match.playerB || (match.resultA != 0 && match.resultA != 1) ||
+      (usesSide && match.condition != 1 && match.condition != -1)) {
+    throw std::invalid_argument("RankNetの対戦データが不正です。");
+  }
+}
+
+void observe(Player& a, Player& b, int outcome) {
+  updateTrueSkill(a.rating, b.rating, outcome);
+  a.wins += outcome;
+  b.wins += 1 - outcome;
+  ++a.matches;
+  ++b.matches;
+}
+
+double score(const Features& features, const Weights& weights, Weights* derivatives = nullptr) {
+  double result = 0.0;
+  for (int unit = 0; unit < RankNetModel::units; ++unit) {
+    const int offset = unit * RankNetModel::stride;
+    const auto bias = offset + RankNetModel::inputs;
+    const auto output = bias + 1;
+    double value = weights[bias];
+    for (int j = 0; j < RankNetModel::inputs; ++j) value += weights[offset + j] * features[j];
+    const double activation = std::tanh(value);
+    result += weights[output] * activation;
+    if (derivatives) {
+      const double factor = weights[output] * (1.0 - activation * activation);
+      for (int j = 0; j < RankNetModel::inputs; ++j) (*derivatives)[offset + j] = factor * features[j];
+      (*derivatives)[bias] = factor;
+      (*derivatives)[output] = activation;
+    }
+  }
+  return result;
+}
+
+double prob(double logit) {
+  const double ratio = std::exp(-std::abs(logit));
+  return (logit >= 0.0 ? 1.0 : ratio) / (1.0 + ratio);
+}
+
+double loss(double logit, int outcome) {
+  const double signedLogit = outcome == 1 ? logit : -logit;
+  return std::max(-signedLogit, 0.0) + std::log1p(std::exp(-std::abs(signedLogit)));
+}
+
+}
+}
+
+RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches, bool usesSide) {
+  if (numPlayers < 2 || matches.empty()) throw std::invalid_argument("RankNetの学習データが空です。");
+  std::vector<ranknet::Player> players(numPlayers);
+  std::vector<ranknet::Example> train;
+  train.reserve(matches.size());
+  for (const auto& match : matches) {
+    ranknet::validate(match, numPlayers, usesSide);
+    auto& a = players[match.playerA];
+    auto& b = players[match.playerB];
+    train.push_back({a.features(), b.features(),
+                     match.resultA, usesSide ? match.condition : 0});
+    ranknet::observe(a, b, match.resultA);
+  }
+
+  RankNetModel model{{}, usesSide};
+  std::mt19937_64 rng(20261125);
+  std::uniform_real_distribution<double> uniform(-0.25, 0.25);
+  for (int i = 0; i < ranknet::sideIndex; ++i) model.weights[i] = uniform(rng);
+  ranknet::Weights momentum{}, squared{};
+  std::vector<std::size_t> indices(train.size());
+  std::iota(indices.begin(), indices.end(), 0);
+  constexpr std::size_t batchSize = 128;
+  double firstDecay = 1.0, secondDecay = 1.0;
+  for (int epoch = 0; epoch < 30; ++epoch) {
+    std::shuffle(indices.begin(), indices.end(), rng);
+    const double rate = epoch < 18 ? 0.008 : 0.004;
+    for (std::size_t begin = 0; begin < indices.size(); begin += batchSize) {
+      const std::size_t end = std::min(begin + batchSize, indices.size());
+      ranknet::Weights gradient{};
+      for (std::size_t i = begin; i < end; ++i) {
+        const auto& example = train[indices[i]];
+        ranknet::Weights first{}, second{};
+        const double a = ranknet::score(example.first, model.weights, &first);
+        const double b = ranknet::score(example.second, model.weights, &second);
+        const double error = ranknet::prob(a - b + example.condition * model.weights[ranknet::sideIndex]) - example.outcome;
+        for (int j = 0; j < ranknet::sideIndex; ++j) gradient[j] += error * (first[j] - second[j]);
+        gradient[ranknet::sideIndex] += error * example.condition;
+      }
+      firstDecay *= 0.9;
+      secondDecay *= 0.999;
+      for (std::size_t j = 0; j < gradient.size(); ++j) {
+        const double value = gradient[j] / static_cast<double>(end - begin) + 1e-5 * model.weights[j];
+        momentum[j] = 0.9 * momentum[j] + 0.1 * value;
+        squared[j] = 0.999 * squared[j] + 0.001 * value * value;
+        model.weights[j] -= rate * (momentum[j] / (1.0 - firstDecay)) /
+          (std::sqrt(squared[j] / (1.0 - secondDecay)) + 1e-8);
+      }
+    }
+  }
+  double sum = 0.0;
+  for (const auto& row : train) {
+    const double logit = ranknet::score(row.first, model.weights) - ranknet::score(row.second, model.weights) +
+                         row.condition * model.weights[ranknet::sideIndex];
+    sum += ranknet::loss(logit, row.outcome);
+  }
+  return {model, sum / train.size()};
+}
+
+double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, int interval,
+                              const std::vector<Match>& matches, const RankNetModel& model) {
+  if (runID < 0 || numPlayers < 2 || numPlayers % 2 != 0 || interval <= 0 || matches.empty() ||
+      !std::all_of(model.weights.begin(), model.weights.end(), [](double value) { return std::isfinite(value); })) {
+    throw std::invalid_argument("RankNetの予測設定が不正です。");
+  }
+  std::vector<ranknet::Player> players(numPlayers);
+  const auto checkpoint = static_cast<std::uint64_t>(numPlayers / 2) * interval;
+  output.imbue(std::locale::classic());
+  output << "run_id,matches_per_player,player_a,player_b"
+         << (model.usesSide ? ",z" : "") << ",predicted_p_a_wins\n"
+         << std::setprecision(std::numeric_limits<double>::max_digits10);
+  const double side = model.usesSide ? model.weights[ranknet::sideIndex] : 0.0;
+  double sum = 0.0;
+  std::uint64_t processed = 0;
+  for (const auto& match : matches) {
+    ranknet::validate(match, numPlayers, model.usesSide);
+    auto& a = players[match.playerA];
+    auto& b = players[match.playerB];
+    const double logit = ranknet::score(a.features(), model.weights) -
+      ranknet::score(b.features(), model.weights) + match.condition * side;
+    sum += ranknet::loss(logit, match.resultA);
+    ranknet::observe(a, b, match.resultA);
+    if (++processed % checkpoint != 0) continue;
+    const auto expected = static_cast<int>(processed / (numPlayers / 2));
+    std::vector<double> scores;
+    scores.reserve(numPlayers);
+    for (const auto& player : players) {
+      if (player.matches != expected) throw std::invalid_argument("評価時点で各人の対戦数が揃っていません。");
+      scores.push_back(ranknet::score(player.features(), model.weights));
+    }
+    for (int i = 0; i < numPlayers; ++i) {
+      for (int j = i + 1; j < numPlayers; ++j) {
+        for (int condition : {1, -1}) {
+          output << runID << ',' << expected << ',' << i << ',' << j << ',';
+          if (model.usesSide) output << condition << ',';
+          output << ranknet::prob(scores[i] - scores[j] + condition * side) << '\n';
+          if (!model.usesSide) break;
+        }
+      }
+    }
+  }
+  if (!output) throw std::runtime_error("RankNetの予測CSVを書き込めません。");
+  return sum / matches.size();
 }
 
 }

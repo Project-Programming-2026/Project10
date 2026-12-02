@@ -2,6 +2,8 @@
 
 #include "project10/ratings/trueskill.hpp"
 
+#include <array>
+
 namespace project10::ratings {
 
 enum class WinCurve { Probit, Logistic, Neural };
@@ -20,6 +22,19 @@ struct NeuralSkillFit {
   double logLoss;
 };
 
+struct RankNetModel {
+  static constexpr int inputs = 4;
+  static constexpr int units = 6;
+  static constexpr int stride = inputs + 2;
+  std::array<double, units * stride + 1> weights{};
+  bool usesSide = false;
+};
+
+struct RankNetFit {
+  RankNetModel model;
+  double logLoss;
+};
+
 double neuralSkillLink(double skillDifference, int condition, const NeuralSkillModel& model);
 double predictNeuralSkill(const TrueSkillRating& a, const TrueSkillRating& b,
                          int condition, const NeuralSkillModel& model);
@@ -31,5 +46,10 @@ double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlaye
                                    const std::vector<Match>& matches, const NeuralSkillModel& model,
                                    UpdateScope scope = UpdateScope::Pair,
                                    const std::vector<double>& weights = {});
+
+RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches,
+                     bool usesSide);
+double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, int interval,
+                              const std::vector<Match>& matches, const RankNetModel& model);
 
 }
