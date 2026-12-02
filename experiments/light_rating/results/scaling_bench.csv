@@ -1,0 +1,5 @@
+run_dir,estimator,total_seconds,last_checkpoint_seconds,rating_sum
+run_6001,Glicko,0.009996,0.000099,1499997.030123
+run_6001,WholeHistory,264.067635,7.760595,1499999.996895
+run_6001,WholeHistory3,0.970820,0.019030,1499817.251814
+run_6001,WholeHistory3W10,0.210164,0.002146,1499824.143126

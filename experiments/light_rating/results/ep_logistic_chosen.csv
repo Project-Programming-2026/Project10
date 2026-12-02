@@ -1,0 +1,5 @@
+method,width,log_likelihood
+LogitMAP,210,-0.69119539
+ProbitEP,1,-0.69121087
+ProbitMAP,1.1,-0.69121716
+LogitEP,210,-0.69118807
