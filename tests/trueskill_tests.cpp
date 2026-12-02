@@ -111,6 +111,49 @@ void testPosterior() {
   }
 }
 
+void testSidePosterior() {
+  const TrueSkillRating skillA{31, 3}, skillB{17, 7};
+  const TrueSkillSideEffect effect{2, 4};
+  const double tau = 25.0 / 300;
+  const double priorA = std::hypot(skillA.sigma, tau);
+  const double priorB = std::hypot(skillB.sigma, tau);
+  for (int z : {-1, 1}) {
+    for (int result : {0, 1}) {
+      auto a = skillA, b = skillB;
+      auto side = effect;
+      updateTrueSkillWithSide(a, b, side, result, z);
+      const auto expectedA = integratePosterior(
+        {skillA.mu, priorA}, {skillB.mu - z * effect.mu, std::hypot(priorB, effect.sigma)},
+        result, 8000).first;
+      const auto expectedB = integratePosterior(
+        {skillB.mu, priorB}, {skillA.mu + z * effect.mu, std::hypot(priorA, effect.sigma)},
+        1 - result, 8000).first;
+      const auto expectedSide = integratePosterior(
+        {z * effect.mu, effect.sigma}, {skillB.mu - skillA.mu, std::hypot(priorA, priorB)},
+        result, 8000).first;
+      near(a.mu, expectedA.mu, 1e-10L);
+      near(a.sigma, expectedA.sigma, 1e-10L);
+      near(b.mu, expectedB.mu, 1e-10L);
+      near(b.sigma, expectedB.sigma, 1e-10L);
+      near(side.mu, z * expectedSide.mu, 1e-10L);
+      near(side.sigma, expectedSide.sigma, 1e-10L);
+      require((side.mu > effect.mu) == ((z == 1) == (result == 1)));
+      require(side.sigma < effect.sigma);
+    }
+    const auto expected = integratePosterior(skillA,
+      {skillB.mu - z * effect.mu, std::hypot(skillB.sigma, effect.sigma)}, 1, 8000).second;
+    near(predictTrueSkillWithSide(skillA, skillB, effect, z), expected, 1e-10L);
+    near(predictTrueSkillWithSide(skillA, skillB, effect, z) +
+         predictTrueSkillWithSide(skillB, skillA, effect, -z), 1.0L);
+  }
+  auto a = skillA, b = skillB;
+  auto side = effect;
+  rejects([&] { updateTrueSkillWithSide(a, b, side, 1, 0); });
+  near(a.mu, skillA.mu);
+  near(b.mu, skillB.mu);
+  near(side.mu, effect.mu);
+}
+
 void testTail() {
   for (const long double y : {9.999L, 10.0L, 10.001L, 20.0L, 1000.0L}) {
     std::array<long double, 3> moments{};
@@ -199,6 +242,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(argv[1]);
     testRatings();
     testPosterior();
+    testSidePosterior();
     testTail();
     testCsv(std::filesystem::path(argv[1]) / "trueskill-unit.csv");
     std::cout << "TrueSkillの数値・CSV検証に成功しました。\n";
