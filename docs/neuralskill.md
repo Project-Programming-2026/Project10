@@ -75,11 +75,26 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 従来のガウス分布モデルでは `--propagate` が局所伝播、`--weighted` が局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
 
+### 入力の検証
+
+モデルJSONと `weights.csv` は通常のファイルだけを受け付け、シンボリックリンクとディレクトリを拒否する。
+JSONのルートはオブジェクトとし、入れ子を含む重複キーを拒否する。
+`version` は整数の1、`training_run` は0以上かつ `int` の範囲内の整数、`uses_side` は真偽値で指定する。
+ガウス分布モデルの `curve` は文字列、`slope`・`bend`・`side` は有限な数値で指定する。
+RankNetの `weights` は37個の有限な数値、`uses_trueskill` は真偽値の `true` とする。
+旧RankNetモデルでは `algorithm` と `curve` を省略できる。
+任意項目の `training_log_loss` も有限な数値とし、真偽値や文字列から数値への変換は行わない。
+
+`weights.csv` は共通CSV読み込み処理を使い、ロケールを固定して読み込む。
+`match_id` は符号・空白・小数点のない非負整数とし、対戦履歴と順序・件数を一致させる。
+`weight` は `0 < w <= 4` の有限な数値に限り、読み込み中のエラーも検出する。
+
 ### CLIテスト
 
-`tests/neuralskill.cmake` と `tests/neuralskill_ranknet.cmake` を既存の `cli_trueskill` から実行する。
+`tests/neuralskill.cmake`・`tests/neuralskill_inputs.cmake`・`tests/neuralskill_ranknet.cmake` を既存の `cli_trueskill` から実行する。
 プロビット・ロジスティックとRankNetの学習・モデル保存・予測を、先後の使用あり／なしの両方で確認し、予測CSVを共通MSE評価器へ渡す。
 既存出力の保護、RankNetの再学習の再現性、旧RankNet・ガウス分布版NeuralSkillモデルの互換性、RankNetと局所伝播・重み付けの併用拒否も確認する。
+不正なJSON型、重複キー、ファイル種別、CSVの不正な整数も拒否することを確認する。
 実行例は `ctest --test-dir build/dev -R '^cli_trueskill$' --output-on-failure`。テスト用の入力と出力はビルド領域の専用作業先に保存する。
 
 ## RankNetの統合
