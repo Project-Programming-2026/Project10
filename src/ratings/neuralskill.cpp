@@ -16,24 +16,7 @@ namespace {
 constexpr double beta = 25.0 / 6.0;
 constexpr double tau = 25.0 / 300.0;
 const double matchNoise = std::sqrt(2.0) * beta;
-constexpr std::array<std::array<double, 2>, 16> quadrature{{
-  {-6.6308781983931295, 1.4978147231618314e-10},
-  {-5.4722257059493433, 1.3094732162868187e-7},
-  {-4.492955302520012, 1.5300032162487242e-5},
-  {-3.6008736241715487, 0.00052598492657390935},
-  {-2.7602450476307019, 0.0072669376011847428},
-  {-1.9519803457163336, 0.047284752354014033},
-  {-1.1638291005549648, 0.15833837275094964},
-  {-0.38676060450055744, 0.28656852123801202},
-  {0.38676060450055744, 0.28656852123801202},
-  {1.1638291005549648, 0.15833837275094964},
-  {1.9519803457163336, 0.047284752354014033},
-  {2.7602450476307019, 0.0072669376011847428},
-  {3.6008736241715487, 0.00052598492657390935},
-  {4.492955302520012, 1.5300032162487242e-5},
-  {5.4722257059493433, 1.3094732162868187e-7},
-  {6.6308781983931295, 1.4978147231618314e-10},
-}};
+const double logSqrtTwoPi = 0.5 * std::log(2.0 * std::acos(-1.0));
 
 void validateModel(const NeuralSkillModel& model) {
   if (!(model.slope >= 0.2 && model.slope <= 4.0) ||
@@ -63,7 +46,6 @@ double logCdf(double t, WinCurve curve) {
   const double y = -t;
   double fraction = 0.0;
   for (int k = 80; k >= 1; --k) fraction = k / (y + fraction);
-  const double logSqrtTwoPi = 0.5 * std::log(2.0 * std::acos(-1.0));
   return -0.5 * t * t - logSqrtTwoPi - std::log(y + fraction);
 }
 
@@ -83,41 +65,119 @@ struct Projection {
   double variance;
 };
 
+using Moments = std::array<double, 3>;
+
+template <typename Function>
+Moments adaptiveIntegral(const Function& density, double low, double high, int depth = 24) {
+  // Gauss 7点とKronrod 15点で、事後分布の3つのモーメントを照合する。
+  constexpr std::array<double, 8> nodes{{0, .20778495500789847, .40584515137739717,
+    .58608723546769113, .74153118559939444, .86486442335976907,
+    .94910791234275852, .99145537112081264}};
+  constexpr std::array<double, 8> kronrod{{.20948214108472783, .20443294007529889,
+    .19035057806478541, .16900472663926790, .14065325971552592,
+    .10479001032225018, .06309209262997855, .022935322010529225}};
+  constexpr std::array<double, 4> gauss{{.41795918367346939, .38183005050511894,
+    .27970539148927667, .12948496616886969}};
+  const double middle = low + (high - low) / 2, half = (high - low) / 2;
+  Moments fine{}, coarse{};
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    const auto left = density(middle - half * nodes[i]);
+    const auto right = i == 0 ? Moments{} : density(middle + half * nodes[i]);
+    for (std::size_t j = 0; j < fine.size(); ++j) {
+      const double value = half * (left[j] + right[j]);
+      fine[j] += kronrod[i] * value;
+      if (i % 2 == 0) coarse[j] += gauss[i / 2] * value;
+    }
+  }
+  bool converged = true;
+  for (std::size_t j = 0; j < fine.size(); ++j) {
+    converged &= std::isfinite(fine[j]) &&
+      std::abs(fine[j] - coarse[j]) <= 1e-11 * (fine[0] + std::abs(fine[j])) + 1e-300;
+  }
+  if (converged) return fine;
+  if (depth == 0 || middle == low || middle == high) {
+    throw std::runtime_error("NeuralSkillの数値積分が収束しません。");
+  }
+  auto result = adaptiveIntegral(density, low, middle, depth - 1);
+  const auto right = adaptiveIntegral(density, middle, high, depth - 1);
+  for (std::size_t j = 0; j < result.size(); ++j) result[j] += right[j];
+  return result;
+}
+
 Projection integrate(double center, double width, int sign, const NeuralSkillModel& model,
                      double importance = 1.0) {
-  std::array<double, quadrature.size()> weights{};
-  double mass = 0.0;
-  for (std::size_t i = 0; i < quadrature.size(); ++i) {
-    const auto [node, weight] = quadrature[i];
-    double likelihood = cdf(sign * score(center + width * node, model), model.curve);
-    if (importance == 2.0) likelihood *= likelihood;
-    else if (importance != 1.0) likelihood = std::pow(likelihood, importance);
-    weights[i] = weight * likelihood;
-    mass += weights[i];
-  }
-  double logScale = 0.0;
-  if (mass < 1e-250) {
-    for (std::size_t i = 0; i < quadrature.size(); ++i) {
-      const auto [node, weight] = quadrature[i];
-      weights[i] = std::log(weight) +
-        importance * logCdf(sign * score(center + width * node, model), model.curve);
+  if (importance == 1.0 && model.curve != WinCurve::Logistic && model.bend == 0.0) {
+    // ガウス分布の畳み込みと、片側観測に対する正規分布のモーメントを使う。
+    const double scale = std::hypot(1.0 / model.slope, width);
+    const double t = sign * center / scale, ratio = width / scale;
+    double v, w;
+    if (t < -10.0) {
+      double fraction = 0.0;
+      for (int k = 80; k >= 1; --k) fraction = k / (-t + fraction);
+      v = -t + fraction;
+      w = v * fraction;
+    } else {
+      v = std::exp(-0.5 * t * t - logSqrtTwoPi - logCdf(t, WinCurve::Probit));
+      w = v * (v + t);
     }
-    logScale = *std::max_element(weights.begin(), weights.end());
-    mass = 0.0;
-    for (auto& weight : weights) {
-      weight = std::exp(weight - logScale);
-      mass += weight;
+    return {logCdf(t, WinCurve::Probit), sign * ratio * v,
+            1.0 - ratio * ratio * std::clamp(w, 0.0, 1.0)};
+  }
+  // 敗北を勝利へ反転し、尤度をzの単調増加関数に揃える。
+  center *= sign;
+  const auto logDensity = [&](double z) {
+    return -0.5 * z * z + importance * logCdf(score(center + width * z, model), model.curve);
+  };
+  // 観測確率がアンダーフローする場合も、密度を対数で尺度化する。
+  double upper = 1.0;
+  while (logDensity(upper) > logDensity(upper / 2)) {
+    upper *= 2;
+    if (upper > 65536) throw std::runtime_error("NeuralSkillの積分範囲が大きすぎます。");
+  }
+  double low = 0, high = upper;
+  for (int i = 0; i < 80; ++i) {
+    const double left = low + (high - low) / 3, right = high - (high - low) / 3;
+    if (logDensity(left) < logDensity(right)) low = left;
+    else high = right;
+  }
+  const double origin = (low + high) / 2, logScale = logDensity(origin);
+  const auto density = [&](double z) -> Moments {
+    const double value = std::exp(logDensity(z) - logScale), d = z - origin;
+    return {value, value * d, value * d * d};
+  };
+  low = -12;
+  high = std::max(12.0, upper + 12);
+  if (high > 65536) throw std::runtime_error("NeuralSkillの積分範囲が大きすぎます。");
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    // 1刻みで初期分割し、曲線の中心と尺度を求めた位置でも区切る。
+    std::vector<double> cuts{low, high, origin};
+    const double transition = -center / width;
+    if (transition > low && transition < high) cuts.push_back(transition);
+    for (double z = low + 1; z < high; z += 1) cuts.push_back(z);
+    std::sort(cuts.begin(), cuts.end());
+    Moments moments{};
+    for (std::size_t i = 1; i < cuts.size(); ++i) {
+      if (cuts[i] == cuts[i - 1]) continue;
+      const auto part = adaptiveIntegral(density, cuts[i - 1], cuts[i]);
+      for (std::size_t j = 0; j < moments.size(); ++j) moments[j] += part[j];
     }
+    const double logMass = std::log(moments[0]) + logScale - logSqrtTwoPi;
+    // 尤度の単調性と正規分布の裾から、除外した質量・モーメントの上界を求める。
+    const double margin = std::log(4 * (1 + origin * origin + low * low + high * high));
+    const double leftTail = logCdf(low, WinCurve::Probit) +
+      importance * logCdf(score(center + width * low, model), model.curve);
+    const double rightTail = logCdf(-high, WinCurve::Probit);
+    if (std::isfinite(logMass) && std::max(leftTail, rightTail) + margin < logMass + std::log(5e-13)) {
+      const double mean = moments[1] / moments[0];
+      const double variance = moments[2] / moments[0] - mean * mean;
+      if (!(variance > 0) || !std::isfinite(variance)) break;
+      return {logMass, sign * (origin + mean), variance};
+    }
+    low -= 4;
+    high += std::max(4.0, high / 4);
+    if (high > 65536) break;
   }
-  double mean = 0.0;
-  for (std::size_t i = 0; i < quadrature.size(); ++i) mean += weights[i] * quadrature[i][0];
-  mean /= mass;
-  double variance = 0.0;
-  for (std::size_t i = 0; i < quadrature.size(); ++i) {
-    const double diff = quadrature[i][0] - mean;
-    variance += weights[i] * diff * diff;
-  }
-  return {std::log(mass) + logScale, mean, variance / mass};
+  throw std::runtime_error("NeuralSkillの数値積分の精度を確保できません。");
 }
 
 void validateRating(const TrueSkillRating& rating) {
