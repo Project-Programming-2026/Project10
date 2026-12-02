@@ -277,7 +277,7 @@ double D(Distribution ideal, Distribution current, double rate){
     else if(rate < 2050) rank = 5;
     else rank = 6;
     double e = pow(ideal.get_rank_ratio(rank) - current.get_rank_ratio(rank), 2);
-    return 1 + (alpha * (e / (e + pow(c,2)))); 
+    return 1 - (alpha * (e / (e + pow(c,2)))); 
 }
 
 //全プレイヤーの更新(レート期間の終了)
