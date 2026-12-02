@@ -1,4 +1,5 @@
 #include "project10/io/csv.hpp"
+#include "project10/ratings/neuralskill.hpp"
 #include "project10/ratings/trueskill.hpp"
 
 #include <array>
@@ -191,6 +192,59 @@ void testCsv(const std::filesystem::path& path) {
   rejects([&] { writeTrueSkillPredictions(failed, 7, 4, 2, {}); });
 }
 
+void testNeuralSkill() {
+  const NeuralSkillModel neural{WinCurve::Neural, true, 1.4, 0.5, 0.6};
+  auto previous = 0.0;
+  for (int difference = -24; difference <= 24; ++difference) {
+    const double prob = neuralSkillLink(difference, 1, neural);
+    require(prob > previous);
+    near(prob + neuralSkillLink(-difference, -1, neural), 1);
+    previous = prob;
+  }
+  TrueSkillRating a, b, standardA, standardB;
+  updateTrueSkill(standardA, standardB, 1);
+  const NeuralSkillModel probit{WinCurve::Probit, false, 1, 0, 0};
+  near(predictNeuralSkill(a, b, 1, probit), 0.5L);
+  updateNeuralSkill(a, b, 1, 1, probit);
+  near(a.mu, standardA.mu, 0.004L);
+  near(b.mu, standardB.mu, 0.004L);
+  near(a.sigma, standardA.sigma, 0.003L);
+  near(b.sigma, standardB.sigma, 0.003L);
+  require(predictNeuralSkill(a, b, 1, neural) > predictNeuralSkill(a, b, -1, neural));
+  near(predictNeuralSkill(a, b, 1, neural) + predictNeuralSkill(b, a, -1, neural), 1);
+  rejects([&] { updateNeuralSkill(a, b, 1, 0, neural); });
+
+  const std::vector<Match> matches{{0, 0, 0, 1, 1, 1}, {1, 0, 2, 3, 0, 1},
+                                   {2, 0, 0, 3, 1, -1}, {3, 0, 2, 1, 0, -1}};
+  std::ostringstream prefix, full, fitted;
+  writeNeuralSkillPredictions(prefix, 1, 4, 1, {matches[0], matches[1]}, neural);
+  writeNeuralSkillPredictions(full, 1, 4, 1, matches, neural);
+  require(full.str().substr(0, prefix.str().size()) == prefix.str());
+  const auto training = fitNeuralSkill(4, matches, WinCurve::Neural, true);
+  near(writeNeuralSkillPredictions(fitted, 2, 4, 1, matches, training.model), training.logLoss);
+
+  std::vector<Match> connected{{0, 0, 0, 1, 1}, {1, 0, 2, 3, 1},
+                               {2, 0, 1, 2, 1}, {3, 0, 0, 3, 0}};
+  const auto compare = [&](UpdateScope scope, const std::vector<double>& weights = {}) {
+    std::ostringstream csv;
+    writeNeuralSkillPredictions(csv, 1, 4, 2, connected, probit, scope, weights);
+    return csv.str();
+  };
+  const auto pairProbability = [](const std::string& csv) {
+    const std::string key = "1,2,0,3,";
+    const auto pos = csv.find(key);
+    require(pos != std::string::npos);
+    return std::stod(csv.substr(pos + key.size()));
+  };
+  const auto pair = pairProbability(compare(UpdateScope::Pair));
+  const auto linked = compare(UpdateScope::Linked);
+  require(linked == compare(UpdateScope::Linked, {1, 1, 1, 1}));
+  require(linked != compare(UpdateScope::Linked, {1, 1, 2, 1}));
+  connected[2].resultA = 0;
+  near(pairProbability(compare(UpdateScope::Pair)), pair);
+  require(std::abs(pairProbability(compare(UpdateScope::Linked)) - pairProbability(linked)) > 1e-4);
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -201,6 +255,7 @@ int main(int argc, char** argv) {
     testPosterior();
     testTail();
     testCsv(std::filesystem::path(argv[1]) / "trueskill-unit.csv");
+    testNeuralSkill();
     std::cout << "TrueSkillの数値・CSV検証に成功しました。\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

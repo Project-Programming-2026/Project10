@@ -1,0 +1,158 @@
+#include "project10/io/config.hpp"
+#include "project10/io/csv.hpp"
+#include "project10/io/run_lock.hpp"
+#include "project10/ratings/neuralskill.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+
+namespace fs = std::filesystem;
+using project10::ratings::NeuralSkillModel;
+using project10::ratings::UpdateScope;
+using project10::ratings::WinCurve;
+using json = nlohmann::json;
+
+WinCurve curveOf(std::string_view name) {
+  if (name == "probit") return WinCurve::Probit;
+  if (name == "logistic") return WinCurve::Logistic;
+  if (name == "neural") return WinCurve::Neural;
+  throw std::invalid_argument("NeuralSkillの勝率曲線はprobit、logistic、neuralのいずれかです。");
+}
+
+int readRunId() {
+  std::string line;
+  std::getline(std::cin, line);
+  std::istringstream input(line);
+  int runID;
+  if (!(input >> runID) || runID < 0 || !(input >> std::ws).eof()) {
+    throw std::invalid_argument("run IDを0以上の整数で指定してください。");
+  }
+  return runID;
+}
+
+std::vector<double> readWeights(const fs::path& path, const std::vector<Match>& matches) {
+  std::ifstream file(path);
+  std::string line;
+  if (!std::getline(file, line) || (line != "match_id,weight" && line != "match_id,weight\r")) {
+    throw std::invalid_argument("NeuralSkillのweights.csvに見出しmatch_id,weightが必要です。");
+  }
+  std::vector<double> weights;
+  weights.reserve(matches.size());
+  while (std::getline(file, line)) {
+    std::istringstream row(line);
+    std::uint64_t id;
+    char separator;
+    double weight;
+    if (!(row >> id >> separator >> weight) || separator != ',' || !(row >> std::ws).eof() ||
+        weights.size() >= matches.size() || id != matches[weights.size()].matchID) {
+      throw std::invalid_argument("NeuralSkillのweights.csvが対戦履歴と一致しません。");
+    }
+    weights.push_back(weight);
+  }
+  if (weights.size() != matches.size()) {
+    throw std::invalid_argument("NeuralSkillのweights.csvに試合が不足しています。");
+  }
+  return weights;
+}
+
+}
+
+int main(int argc, char** argv) {
+  try {
+    const bool fit = argc >= 3 && std::string_view(argv[1]) == "fit";
+    const bool propagate = argc == 4 && std::string_view(argv[3]) == "--propagate";
+    const bool weighted = argc == 4 && std::string_view(argv[3]) == "--weighted";
+    const bool predict = (argc == 3 || propagate || weighted) && std::string_view(argv[1]) == "predict";
+    const bool usesSide = fit && argc == 4 && std::string_view(argv[3]) == "--side";
+    if ((!fit || (argc != 3 && !usesSide)) && !predict) {
+      throw std::invalid_argument(
+        "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] または "
+        "predict <model.json> [--propagate|--weighted]");
+    }
+    const int runID = readRunId();
+    const auto run = fs::path("runs") / project10::io::runDirectoryName(runID);
+    if (!fs::is_directory(fs::symlink_status(run))) {
+      throw std::runtime_error("実行結果の保存先が通常のディレクトリではありません。");
+    }
+    const auto lockPath = fs::path("runs") / ("." + run.filename().string() + ".lock");
+    const project10::io::RunLock lock(lockPath);
+    const auto config = project10::io::loadTrueSkillConfig(runID);
+    NeuralSkillModel model;
+    std::string name = argv[2];
+    if (fit) {
+      model.curve = curveOf(name);
+      model.usesSide = usesSide;
+    } else {
+      std::ifstream file(argv[2]);
+      if (!file) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
+      const auto saved = json::parse(file);
+      if (saved.at("version").get<int>() != 1 || saved.at("training_run").get<int>() == runID) {
+        throw std::invalid_argument("対応する版のモデルを使用し、学習runと評価runを分けてください。");
+      }
+      name = saved.at("curve").get<std::string>();
+      model = {curveOf(name), saved.at("uses_side").get<bool>(), saved.at("slope").get<double>(),
+               saved.at("bend").get<double>(), saved.at("side").get<double>()};
+    }
+    const auto suffix = weighted ? "_weighted" : propagate ? "_linked" : "";
+    const auto filename = "neuralskill_" + name + suffix + (fit ? ".json" : ".csv");
+    const auto output = run / filename;
+    if (fs::exists(fs::symlink_status(output))) {
+      throw std::runtime_error("NeuralSkillの出力先がすでに存在します。");
+    }
+    project10::io::validatePlayersCsv((run / "players.csv").string(), config.numPlayers);
+    auto matches = project10::io::readMatchesCsv(
+      (run / "matches.csv").string(), config.numPlayers, config.matchesPerPlayer, config.period);
+    if (model.usesSide) {
+      const auto path = run / "conditions.csv";
+      if (!fs::is_regular_file(fs::symlink_status(path))) {
+        throw std::runtime_error("先後を使うNeuralSkillにはconditions.csvが必要です。");
+      }
+      project10::io::readConditionsCsv(path.string(), matches);
+    }
+    const auto weights = weighted ? readWeights(run / "weights.csv", matches) : std::vector<double>{};
+    const auto scope = propagate || weighted ? UpdateScope::Linked : UpdateScope::Pair;
+
+    const auto temporary = lockPath / filename;
+    double logLoss;
+    try {
+      std::ofstream file(temporary);
+      if (!file) throw std::runtime_error("NeuralSkillの一時ファイルを開けません。");
+      if (fit) {
+        const auto result = project10::ratings::fitNeuralSkill(config.numPlayers, matches,
+                                                              model.curve, model.usesSide);
+        const auto& trained = result.model;
+        logLoss = result.logLoss;
+        const json saved{{"version", 1}, {"training_run", runID}, {"curve", name},
+                         {"uses_side", trained.usesSide}, {"slope", trained.slope}, {"bend", trained.bend},
+                         {"side", trained.side}, {"training_log_loss", logLoss}};
+        file << saved.dump(2) << '\n';
+      } else {
+        logLoss = project10::ratings::writeNeuralSkillPredictions(file, runID, config.numPlayers,
+                                                                 config.interval, matches, model, scope, weights);
+      }
+      file.close();
+      if (!file) throw std::runtime_error("NeuralSkillの出力を書き込めません。");
+      fs::create_hard_link(temporary, output);
+    } catch (...) {
+      std::error_code ignored;
+      fs::remove(temporary, ignored);
+      throw;
+    }
+    std::error_code error;
+    fs::remove(temporary, error);
+    if (error) std::cerr << "一時ファイルを削除できません: " << temporary.string() << '\n';
+    std::cout << "log_loss=" << std::setprecision(17) << logLoss << '\n';
+  } catch (const std::exception& error) {
+    std::cerr << "エラー: " << error.what() << '\n';
+    return 1;
+  }
+}
