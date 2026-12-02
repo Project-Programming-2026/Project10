@@ -5,10 +5,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <locale>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -39,29 +44,50 @@ int readRunId() {
   return runID;
 }
 
-std::vector<double> readWeights(const fs::path& path, const std::vector<Match>& matches) {
-  std::ifstream file(path);
-  std::string line;
-  if (!std::getline(file, line) || (line != "match_id,weight" && line != "match_id,weight\r")) {
-    throw std::invalid_argument("NeuralSkillのweights.csvに見出しmatch_id,weightが必要です。");
+void requireRegularFile(const fs::path& path) {
+  if (!fs::is_regular_file(fs::symlink_status(path))) {
+    throw std::invalid_argument("NeuralSkillの入力は通常のファイルで指定してください: " + path.string());
   }
-  std::vector<double> weights;
-  weights.reserve(matches.size());
-  while (std::getline(file, line)) {
-    std::istringstream row(line);
-    std::uint64_t id;
-    char separator;
-    double weight;
-    if (!(row >> id >> separator >> weight) || separator != ',' || !(row >> std::ws).eof() ||
-        weights.size() >= matches.size() || id != matches[weights.size()].matchID) {
-      throw std::invalid_argument("NeuralSkillのweights.csvが対戦履歴と一致しません。");
+}
+
+json readModel(const fs::path& path) {
+  requireRegularFile(path);
+  std::ifstream file(path, std::ios::binary);
+  file.imbue(std::locale::classic());
+  if (!file) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
+  std::vector<std::set<std::string>> objectKeys;
+  const auto saved = json::parse(file, [&objectKeys](int, json::parse_event_t event, json& value) {
+    if (event == json::parse_event_t::object_start) objectKeys.emplace_back();
+    else if (event == json::parse_event_t::object_end) objectKeys.pop_back();
+    else if (event == json::parse_event_t::key &&
+             !objectKeys.back().insert(value.get_ref<const std::string&>()).second) {
+      throw std::invalid_argument("NeuralSkillのモデルのキーが重複しています。");
     }
-    weights.push_back(weight);
+    return true;
+  });
+  if (file.bad()) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
+  if (!saved.is_object() || !saved.at("curve").is_string() || !saved.at("uses_side").is_boolean()) {
+    throw std::invalid_argument("NeuralSkillのモデルの項目の型が不正です。");
   }
-  if (weights.size() != matches.size()) {
-    throw std::invalid_argument("NeuralSkillのweights.csvに試合が不足しています。");
+  for (const auto* field : {"slope", "bend", "side", "training_log_loss"}) {
+    if (std::string_view(field) == "training_log_loss" && !saved.contains(field)) continue;
+    const auto& value = saved.at(field);
+    if (!value.is_number() || !std::isfinite(value.get<double>())) {
+      throw std::invalid_argument(std::string("NeuralSkillのモデルの") + field + "は有限な数値で指定してください。");
+    }
   }
-  return weights;
+  return saved;
+}
+
+int readModelInteger(const json& saved, const char* field) {
+  const auto& value = saved.at(field);
+  const auto maximum = std::numeric_limits<int>::max();
+  if (!value.is_number_integer() ||
+      (value.is_number_unsigned() ? value.get<std::uint64_t>() > static_cast<std::uint64_t>(maximum) :
+       value.get<std::int64_t>() < 0 || value.get<std::int64_t>() > maximum)) {
+    throw std::invalid_argument(std::string("NeuralSkillのモデルの") + field + "はintの範囲の0以上の整数で指定してください。");
+  }
+  return value.get<int>();
 }
 
 }
@@ -92,10 +118,8 @@ int main(int argc, char** argv) {
       model.curve = curveOf(name);
       model.usesSide = usesSide;
     } else {
-      std::ifstream file(argv[2]);
-      if (!file) throw std::runtime_error("NeuralSkillのモデルを読み込めません。");
-      const auto saved = json::parse(file);
-      if (saved.at("version").get<int>() != 1 || saved.at("training_run").get<int>() == runID) {
+      const auto saved = readModel(argv[2]);
+      if (readModelInteger(saved, "version") != 1 || readModelInteger(saved, "training_run") == runID) {
         throw std::invalid_argument("対応する版のモデルを使用し、学習runと評価runを分けてください。");
       }
       name = saved.at("curve").get<std::string>();
@@ -118,7 +142,8 @@ int main(int argc, char** argv) {
       }
       project10::io::readConditionsCsv(path.string(), matches);
     }
-    const auto weights = weighted ? readWeights(run / "weights.csv", matches) : std::vector<double>{};
+    const auto weights = weighted ? project10::io::readMatchWeightsCsv((run / "weights.csv").string(), matches)
+                                  : std::vector<double>{};
     const auto scope = propagate || weighted ? UpdateScope::Linked : UpdateScope::Pair;
 
     const auto temporary = lockPath / filename;

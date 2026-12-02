@@ -71,3 +71,19 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 既存の共通評価器に互換のCSVを保存する。
 `--propagate` は局所伝播、`--weighted` は局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
+
+### 入力の検証
+
+モデルJSONと `weights.csv` は通常のファイルに限定し、シンボリックリンクは拒否する。
+モデルのルートはオブジェクトとし、入れ子を含む重複キーを拒否する。
+`version` は整数1、`training_run` は0〜INT_MAXの整数、`curve` は文字列、`uses_side` は真偽値として確認する。
+`slope`・`bend`・`side` と、存在する場合の `training_log_loss` は有限な数値とする。真偽値や小数を整数へ変換して受理しない。
+重みは共通CSV処理で読み、試合ID・順序・行数を対戦履歴と照合する。試合IDの `-0`・小数・符号付き表記を拒否し、重みは有限かつ `0<w<=4` に限定する。
+数値はclassicロケールで解析し、LF・CRLFに対応する。読み取りエラーは成功として扱わない。
+
+### CLIテスト
+
+`tests/neuralskill.cmake` と `tests/neuralskill_inputs.cmake` を既存の `cli_trueskill` から実行する。
+3曲線・先後の使用あり／なしの学習、モデル保存・読み込み、通常・局所伝播・重み付き予測、共通MSE評価まで確認する。
+既存出力の保護と予測の再現性に加え、不正な引数・JSONの型と重複キー・重みCSV・ファイル種別を検証し、失敗時に予測CSVやロックが残らないことも確認する。
+実行例は `ctest --test-dir build/dev -R '^cli_trueskill$' --output-on-failure`。テスト用の入力と出力はビルド領域の専用作業先に保存する。

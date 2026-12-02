@@ -60,6 +60,10 @@ foreach(rows IN ITEMS "0,0,0,1,1\n" "0,0,0,0,1\n" "0,0,0,1,1,\n"
     message(FATAL_ERROR "失敗時に結果またはロックが残りました")
   endif()
 endforeach()
+
+set(NEURALSKILL_CURVES probit logistic neural)
+include("${CMAKE_CURRENT_LIST_DIR}/neuralskill.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/neuralskill_inputs.cmake")
 set(unbalanced "${header}")
 foreach(i RANGE 0 9)
   math(EXPR period "${i}/6")
