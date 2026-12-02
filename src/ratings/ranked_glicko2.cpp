@@ -1,4 +1,6 @@
 #include "project10/ratings/ranked_glicko2.hpp"
+#include "project10/ratings/glicko2.hpp"
+#include "glicko_constants.hpp"
 
 #include <cmath>
 #include <vector>
@@ -20,7 +22,8 @@ static const double tau = 0.5; //ボラティリティの変動しやすさ
 static const double alpha = 0.25; //分布補正の最大補正幅
 static const double c = 0.01; //分布補正の感度
 static const double epsilon = 0.000001; //小さい定数
-static const double pi = atan(1) * 4;
+using project10::ratings::glicko_constants::pi;
+using project10::ratings::glicko_constants::q;
 
 class Player;
 class Distribution;
@@ -49,7 +52,7 @@ double g(double phi){
 }
 
 double g1(double rd){
-    return 1 / sqrt(1 + (3 * pow(0.0057565,2) * pow(rd,2))/pow(pi,2));
+    return 1 / sqrt(1 + (3 * pow(q,2) * pow(rd,2))/pow(pi,2));
 }
 
 double E(double mu,double muj,double phij){
@@ -278,7 +281,7 @@ double D(Distribution ideal, Distribution current, double rate){
     else if(rate < 2050) rank = 5;
     else rank = 6;
     double e = pow(ideal.get_rank_ratio(rank) - current.get_rank_ratio(rank), 2);
-    return 1 + (alpha * (e / (e + pow(c,2)))); 
+    return 1 - (alpha * (e / (e + pow(c,2)))); 
 }
 
 //全プレイヤーの更新(レート期間の終了)
@@ -383,3 +386,23 @@ void generate_ranked_glicko2_prediction(int run_id, fs::path file_path, fs::path
     output(run_id,current_period,resolved_output);
 }
 
+} //namespace
+
+void generate_ranked_glicko2_prediction(int run_id, fs::path file_path){
+    fs::path input_file_matches, output_win_prob_file;
+    cout << "Matches file name?: ";
+    cin >> input_file_matches;
+    cout << "Output file name (win probability)?: ";
+    cin >> output_win_prob_file;
+    generate_ranked_glicko2_prediction_main(
+        run_id, file_path,
+        input_file_matches, output_win_prob_file
+    );
+}
+
+void generate_ranked_glicko2_prediction(int run_id, fs::path file_path, fs::path input_file_matches, fs::path output_win_prob_file){
+    generate_ranked_glicko2_prediction_main(
+        run_id, file_path,
+        input_file_matches, output_win_prob_file
+    );
+}
