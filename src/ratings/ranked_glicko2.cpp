@@ -385,24 +385,3 @@ void generate_ranked_glicko2_prediction(int run_id, fs::path file_path, fs::path
     update_all(ideal,current);
     output(run_id,current_period,resolved_output);
 }
-
-} //namespace
-
-void generate_ranked_glicko2_prediction(int run_id, fs::path file_path){
-    fs::path input_file_matches, output_win_prob_file;
-    cout << "Matches file name?: ";
-    cin >> input_file_matches;
-    cout << "Output file name (win probability)?: ";
-    cin >> output_win_prob_file;
-    generate_ranked_glicko2_prediction_main(
-        run_id, file_path,
-        input_file_matches, output_win_prob_file
-    );
-}
-
-void generate_ranked_glicko2_prediction(int run_id, fs::path file_path, fs::path input_file_matches, fs::path output_win_prob_file){
-    generate_ranked_glicko2_prediction_main(
-        run_id, file_path,
-        input_file_matches, output_win_prob_file
-    );
-}
