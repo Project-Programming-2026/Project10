@@ -75,6 +75,13 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 従来のガウス分布モデルでは `--propagate` が局所伝播、`--weighted` が局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
 
+### CLIテスト
+
+`tests/neuralskill.cmake` と `tests/neuralskill_ranknet.cmake` を既存の `cli_trueskill` から実行する。
+プロビット・ロジスティックとRankNetの学習・モデル保存・予測を、先後の使用あり／なしの両方で確認し、予測CSVを共通MSE評価器へ渡す。
+既存出力の保護、RankNetの再学習の再現性、旧RankNet・ガウス分布版NeuralSkillモデルの互換性、RankNetと局所伝播・重み付けの併用拒否も確認する。
+実行例は `ctest --test-dir build/dev -R '^cli_trueskill$' --output-on-failure`。テスト用の入力と出力はビルド領域の専用作業先に保存する。
+
 ## RankNetの統合
 
 `project10_neuralskill fit neural` はTrueSkillの特徴を使う改良版RankNetを学習する。
