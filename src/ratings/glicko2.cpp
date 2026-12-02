@@ -265,6 +265,9 @@ void generate_glicko2_prediction(int run_id, fs::path file_path, fs::path matche
         out_rating.close();
         if(!out_rating) throw runtime_error("failed to write rating output file: " + resolved_rating.string());
     }
+    for(auto [_, player]:players) delete(player);
+    players.clear();
+    exist_player.clear();
 }
 
 Glicko2System::Glicko2System(fs::path runDir){
