@@ -1,0 +1,56 @@
+{
+  "verified_on": "2026-12-02",
+  "runtime_code_commit": "4149797411b54c3c07f795b4e7c3dcf2dfd7815f",
+  "os": "26.5.2",
+  "compiler": "Apple clang version 16.0.0 (clang-1600.0.26.6)",
+  "target_architecture": "x86_64",
+  "current_build_type": "Debug",
+  "historical_build_type": "Release",
+  "commands": [
+    "cmake -S . -B build/dev -G Ninja -DCMAKE_BUILD_TYPE=Debug",
+    "cmake --build build/dev --parallel 4",
+    "ctest --test-dir build/dev --output-on-failure --output-log build/neuralskill-split/v2-review-ctest.log",
+    "bash experiments/neuralskill-ranknet-20261125/reproduce.sh build/dev \"$PWD/build/v2-review/replay-20261202-x86\"",
+    "cmp replay/skill/runs/run_ID/ranknet_enhanced.csv replay/skill/runs/run_ID/neuralskill_neural.csv (all 24 evaluation runs)"
+  ],
+  "ctest": {
+    "passed": 40,
+    "failed": 0,
+    "skipped": 0
+  },
+  "saved_archive_files_hashed": 346,
+  "input_runs_regenerated": 27,
+  "input_files_byte_compared": 189,
+  "reference_models_compared": 6,
+  "integrated_models_compared": 3,
+  "full_reference_prediction_files_sha256_matched": 48,
+  "integrated_prediction_files_byte_matched": 24,
+  "mse_values_compared": 1440,
+  "absolute_tolerance": 1e-12,
+  "summary": [
+    {
+      "scenario": "probit_s0",
+      "basic_mean_mse": "0.0026855327063756754",
+      "enhanced_mean_mse": "0.002207651574873782",
+      "relative_change": "-0.17794649470005131"
+    },
+    {
+      "scenario": "logistic_s0",
+      "basic_mean_mse": "0.0026980040122173113",
+      "enhanced_mean_mse": "0.0021783667902015042",
+      "relative_change": "-0.19260061128995565"
+    },
+    {
+      "scenario": "probit_s1",
+      "basic_mean_mse": "0.0033484889317250879",
+      "enhanced_mean_mse": "0.0036566370820524437",
+      "relative_change": "0.092026032222421783"
+    },
+    {
+      "scenario": "equal_weight",
+      "basic_mean_mse": "0.0029106752167726915",
+      "enhanced_mean_mse": "0.0026808851490425765",
+      "relative_change": "-0.078947340605353578"
+    }
+  ]
+}

@@ -104,7 +104,10 @@ project10_neuralskill predict runs/run_XXXX/neuralskill_neural.json
 旧 `project10_ranknet` が保存した、この項目のない改良版モデルも読み込める。基礎版モデルは拒否する。
 RankNetにはNeuralSkillの局所伝播・重み付けを適用せず、`--propagate` と `--weighted` はエラーにする。
 
-採用は既存のRankNet比較に基づく。各条件8試行の200試合時点の平均MSEは次のとおり。
+採用は[2026年11月25日のRankNet比較記録](../experiments/neuralskill-ranknet-20261125/README.md)に基づく。
+学習runは1300・1310・1320、評価runは各学習runの次の8件である。
+コード版、全シード、入力・モデル・予測・評価CSVの保存物と再生成手順は同記録を参照する。
+各条件8試行の200試合時点の平均MSEは次のとおり。
 基礎版は勝率と試合数だけを入力し、改良版はTrueSkillの特徴も入力する。
 
 | 条件 | 基礎版 | 改良版 |
