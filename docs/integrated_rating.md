@@ -52,3 +52,18 @@ printf '31\n' | "$bin/project10_integrated" predict adaptive runs/run_0030/neura
 - Fisher scoring と探索付きマッチングはそれぞれ `PROJECT10_ENABLE_INTEGRATED_SIDE` と `PROJECT10_ENABLE_INTEGRATED_MATCHING` で有効化します。Fisher を有効にしたモデルには `PROJECT10_INTEGRATED_HAS_SIDE` が定義されます。対応する本体とテストのファイル名は `cmake/IntegratedRating.cmake` に記載しています。参照分布、追加診断、RankNet と非線形曲線は後続の担当作業です。
 
 モデルが揃う前は既定設定でビルドし、`ctest --test-dir build/integrated --output-on-failure` を実行します。Fake 実行ファイルはビルド先の `tests/` に置き、`test-work/integrated_cli_fake/` でだけ再生できます。Fake の manifest に `test_fake` を記録します。
+
+## 先後平均の評価とシード集計
+
+採点用の run 31 に両先後の真値と潜在能力を置き、推定結果への絶対パスを渡します。`$pred` は推定側の `integrated_adaptive/` の絶対パスです。
+
+```sh
+"$bin/project10_integrated_evaluate" run adaptive-31 31 "$pred/predictions.csv" --online "$pred/online.csv" signed
+"$bin/project10_integrated_evaluate" paired adaptive-vs-fixed adaptive-mse.csv fixed-mse.csv
+```
+
+`run` は条件付き MSE、先後を等重みで平均した勝率の MSE、先後を無視する手法の理論下限を出します。理論下限は条件付き MSE とは別の項目です。順位評価の分母が0の場合は欠測理由を記録します。`--online` を指定すると試合 ID で勝敗を照合し、対数確率をクリップせずに Log Loss と Brier Score を計算します。`signed` では採点用 run の `matches.csv` と `conditions.csv` が必要です。Hidden の予測ログには `hidden` を指定します。予測 CSV だけを持つ既存手法は `--online` を省けます。
+
+`paired` の2入力は `seed,value` の CSV です。同じ指標、評価時点、実験条件の値を同じシードで揃えます。候補値から基準値を引き、対応差、平均、標本標準偏差、差が負の組数、参考95% t区間を出します。1組の場合の標準偏差と区間は欠測です。区間は対応差の標本標準偏差を使い、t分布の97.5%点を密度の数値積分で求めます。[NIST の t 分布表](https://itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
+
+各結果は `runs/comparisons/<name>/summary.json` に保存します。同じ出力名がある場合はエラーになります。評価 CLI はレーティング本体が未接続の構成でもビルドできます。

@@ -90,3 +90,23 @@ if(BUILD_TESTING)
     PROJECT10_INTEGRATED_TEST_ROOT="${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated_cli_fake")
   add_integrated_cli_test(integrated_cli_fake project10_integrated_test_fake)
 endif()
+
+target_sources(project10_core PRIVATE src/evaluation/integrated_online.cpp)
+add_executable(project10_integrated_evaluate src/integrated_evaluate_main.cpp)
+target_link_libraries(project10_integrated_evaluate PRIVATE project10_core nlohmann_json::nlohmann_json)
+integrated_warnings(project10_integrated_evaluate)
+if(BUILD_TESTING)
+  add_executable(integrated_online_tests tests/integrated_online_tests.cpp)
+  target_link_libraries(integrated_online_tests PRIVATE project10_core)
+  integrated_warnings(integrated_online_tests)
+  add_test(NAME integrated_online_unit COMMAND integrated_online_tests
+    "${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-online")
+  add_test(NAME integrated_evaluation_cli COMMAND "${CMAKE_COMMAND}"
+    "-DREPLAY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated_cli_fake/full"
+    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-evaluation"
+    "-DEVALUATOR=$<TARGET_FILE:project10_evaluate>"
+    "-DINTEGRATED_EVALUATOR=$<TARGET_FILE:project10_integrated_evaluate>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated_evaluation_cli.cmake")
+  set_tests_properties(integrated_cli_fake PROPERTIES FIXTURES_SETUP integrated_fake_csv)
+  set_tests_properties(integrated_evaluation_cli PROPERTIES FIXTURES_REQUIRED integrated_fake_csv)
+endif()
