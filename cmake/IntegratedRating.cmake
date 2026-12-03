@@ -101,12 +101,17 @@ if(BUILD_TESTING)
   integrated_warnings(integrated_online_tests)
   add_test(NAME integrated_online_unit COMMAND integrated_online_tests
     "${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-online")
-  add_test(NAME integrated_evaluation_cli COMMAND "${CMAKE_COMMAND}"
-    "-DREPLAY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated_cli_fake/full"
-    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-evaluation"
-    "-DEVALUATOR=$<TARGET_FILE:project10_evaluate>"
-    "-DINTEGRATED_EVALUATOR=$<TARGET_FILE:project10_integrated_evaluate>"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated_evaluation_cli.cmake")
-  set_tests_properties(integrated_cli_fake PROPERTIES FIXTURES_SETUP integrated_fake_csv)
-  set_tests_properties(integrated_evaluation_cli PROPERTIES FIXTURES_REQUIRED integrated_fake_csv)
+  function(add_integrated_evaluation_test name replay)
+    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+      "-DREPLAY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/${replay}"
+      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work/${name}"
+      "-DINTEGRATED_EVALUATOR=$<TARGET_FILE:project10_integrated_evaluate>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated_evaluation_cli.cmake")
+    set_tests_properties(${replay} PROPERTIES FIXTURES_SETUP "${replay}_csv")
+    set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED "${replay}_csv")
+  endfunction()
+  add_integrated_evaluation_test(integrated_evaluation_cli integrated_cli_fake)
+  if(TARGET project10_integrated)
+    add_integrated_evaluation_test(integrated_evaluation_cli_model integrated_cli_model)
+  endif()
 endif()

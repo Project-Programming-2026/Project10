@@ -66,6 +66,8 @@ json evaluateRun(const std::string& name, int runID, const fs::path& predictions
   const auto directory = fs::path("runs") / io::runDirectoryName(runID);
   const auto predPath = fs::absolute(predictions).lexically_normal().string();
   const bool conditional = io::hasConditionalPredictions(predPath);
+  if (online && conditional == hidden)
+    throw std::invalid_argument("--onlineの指定は予測CSVの列形式に合わせてください。6列ならsigned、5列ならhiddenです。");
   const auto pairs = ev::evaluateIntegratedPairs(predPath, regularPath(directory / "ground_truth_positive.csv"),
     regularPath(directory / "ground_truth_negative.csv"), runID, config.numPlayers, config.matchesPerPlayer, config.interval);
   const auto conditionalMse = ev::calculateFileMse(config, predictions, conditional);

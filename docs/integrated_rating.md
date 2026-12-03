@@ -62,7 +62,7 @@ printf '31\n' | "$bin/project10_integrated" predict adaptive runs/run_0030/neura
 "$bin/project10_integrated_evaluate" paired adaptive-vs-fixed adaptive-mse.csv fixed-mse.csv
 ```
 
-`run` は条件付き MSE、先後を等重みで平均した勝率の MSE、先後を無視する手法の理論下限を出します。理論下限は条件付き MSE とは別の項目です。順位評価の分母が0の場合は欠測理由を記録します。`--online` を指定すると試合 ID で勝敗を照合し、対数確率をクリップせずに Log Loss と Brier Score を計算します。`signed` では採点用 run の `matches.csv` と `conditions.csv` が必要です。Hidden の予測ログには `hidden` を指定します。予測 CSV だけを持つ既存手法は `--online` を省けます。
+`run` は条件付き MSE、先後を等重みで平均した勝率の MSE、先後を無視する手法の理論下限を出します。理論下限は条件付き MSE とは別の項目です。順位評価の分母が0の場合は欠測理由を記録します。`--online` を指定すると試合 ID で勝敗を照合し、対数確率をクリップせずに Log Loss と Brier Score を計算します。試合前ログを指定する場合は6列の予測に `signed`、5列の予測に `hidden` を使います。`signed` では採点用 run の `matches.csv` と `conditions.csv` が必要です。予測 CSV だけを持つ既存手法は `--online` を省けます。
 
 `paired` の2入力は `seed,value` の CSV です。同じ指標、評価時点、実験条件の値を同じシードで揃えます。候補値から基準値を引き、対応差、平均、標本標準偏差、差が負の組数、参考95% t区間を出します。1組の場合の標準偏差と区間は欠測です。区間は対応差の標本標準偏差を使い、t分布の97.5%点を密度の数値積分で求めます。[NIST の t 分布表](https://itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
 
