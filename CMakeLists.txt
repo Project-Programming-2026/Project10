@@ -30,6 +30,7 @@ add_library(project10_core
   src/evaluation/MSE.cpp
   src/evaluation/ranking.cpp
   src/evaluation/online.cpp
+  src/evaluation/integrated_online.cpp
   src/evaluation/reference.cpp
   src/ratings/trueskill.cpp
   src/ratings/neuralskill.cpp
@@ -85,8 +86,58 @@ else()
   target_compile_options(project10_plotting PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+option(PROJECT10_ENABLE_INTEGRATED "Build project10_integrated with the integrated rating implementation" OFF)
+
+function(add_integrated_cli target rating_source)
+  add_executable(${target} src/integrated_main.cpp "${rating_source}")
+  target_link_libraries(${target} PRIVATE project10_core nlohmann_json::nlohmann_json)
+  target_compile_definitions(${target} PRIVATE
+    PROJECT10_INTEGRATED_CMAKE="${CMAKE_COMMAND}"
+    PROJECT10_INTEGRATED_HASH_SCRIPT="${CMAKE_CURRENT_BINARY_DIR}/integrated_hashes.cmake"
+    PROJECT10_INTEGRATED_GIT_SHA="${integrated_git_sha}")
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /utf-8 /W4)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endfunction()
+
 include(CTest)
+if(PROJECT10_ENABLE_INTEGRATED OR BUILD_TESTING)
+  find_package(Git QUIET)
+  if(Git_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE integrated_git_sha OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  configure_file(cmake/integrated_hashes.cmake integrated_hashes.cmake COPYONLY)
+endif()
+if(PROJECT10_ENABLE_INTEGRATED)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ratings/integrated.cpp")
+    message(FATAL_ERROR "project10_integrated requires src/ratings/integrated.cpp")
+  endif()
+  if(NOT integrated_git_sha MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "project10_integrated requires a Git checkout to record the build commit")
+  endif()
+  add_integrated_cli(project10_integrated src/ratings/integrated.cpp)
+endif()
 if(BUILD_TESTING)
+  add_integrated_cli(project10_integrated_test_fake tests/integrated_fake.cpp)
+  set(integrated_test_root "${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-cli")
+  target_compile_definitions(project10_integrated_test_fake PRIVATE PROJECT10_INTEGRATED_TEST_FAKE
+    PROJECT10_INTEGRATED_TEST_ROOT="${integrated_test_root}")
+  add_test(NAME integrated_cli_fake COMMAND "${CMAKE_COMMAND}"
+    "-DPROGRAM=$<TARGET_FILE:project10_integrated_test_fake>"
+    "-DTEST_ROOT=${integrated_test_root}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated_cli.cmake")
+  add_executable(integrated_online_tests tests/integrated_online_tests.cpp)
+  target_link_libraries(integrated_online_tests PRIVATE project10_core)
+  if(MSVC)
+    target_compile_options(integrated_online_tests PRIVATE /utf-8)
+  endif()
+  add_test(NAME integrated_online_unit COMMAND integrated_online_tests
+    "${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated-online")
+
   find_program(PROJECT10_GNUPLOT NAMES gnuplot gnuplot-nox)
   add_executable(win_model_tests tests/win_model_tests.cpp)
   target_link_libraries(win_model_tests PRIVATE project10_core nlohmann_json::nlohmann_json)
