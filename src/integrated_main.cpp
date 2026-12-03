@@ -1,9 +1,10 @@
 #include "project10/io/config.hpp"
 #include "project10/io/csv.hpp"
-#include "project10/io/process.hpp"
+#include "project10/io/sha256.hpp"
 #include "project10/io/rating_cli.hpp"
 #include "project10/ratings/integrated.hpp"
 #include "neuralskill_model_io.hpp"
+#include "integrated_build_info.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -39,7 +40,7 @@ RatingConfig profileConfig(std::string_view profile, int runID, const json& save
   using io::neuralskill::readModelInteger;
   if (readModelInteger(saved, "version") != 1 || readModelInteger(saved, "training_run") == runID)
     throw std::invalid_argument("版1のモデルを使用し、学習runと評価runを分けてください。");
-  if (saved.contains("weights") || saved.value("algorithm", "neuralskill") != "neuralskill" ||
+  if (saved.contains("weights") || (saved.contains("algorithm") && saved.at("algorithm") != "neuralskill") ||
       saved.at("curve") != "probit" || saved.at("bend") != 0.0 || saved.at("uses_side") != true ||
       std::abs(saved.at("side").get<double>()) > 3.0)
     throw std::invalid_argument("fit probit --sideで学習したプロビットモデルが必要です。");
@@ -71,9 +72,7 @@ std::ofstream csv(const fs::path& path, const char* header) {
 
 Forecast checkedForecast(const IntegratedRating& rating, const Fixture& fixture) {
   const auto p = rating.predict(fixture);
-  if (!(p.p_a >= 0.0 && p.p_a <= 1.0) || !std::isfinite(p.log_p_a) ||
-      !std::isfinite(p.log_p_b) || p.log_p_a > 0.0 || p.log_p_b > 0.0)
-    throw std::domain_error("勝率または対数確率が不正です。");
+  validateForecast(p);
   return p;
 }
 
@@ -107,7 +106,8 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
       if (rounds % run.interval != 0) continue;
       const auto h = rating.side();
       if (!std::isfinite(h.mean) || !std::isfinite(h.variance) ||
-          (config.mode == SideMode::Adaptive ? h.variance <= 0.0 : h.variance != 0.0))
+          (config.mode == SideMode::Adaptive ? h.variance <= 0.0 :
+            h.variance != 0.0 || h.mean != config.initial_side_mean))
         throw std::domain_error("先手効果の平均または分散が不正です。");
       side << runID << ',' << seen << ',' << h.mean << ',' << h.variance << '\n';
       ++sideRows;
@@ -134,33 +134,26 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
 }
 
 // ロック中のrun入力と、ロック下へコピーした学習モデルのハッシュを記録する。
-json hashInputs(const fs::path& stage, const std::vector<fs::path>& paths,
-                const fs::path& modelSnapshot) {
-  std::vector<std::string> arguments{"-P", PROJECT10_INTEGRATED_HASH_SCRIPT, "--"};
-  for (const auto& path : paths) {
-    if (!fs::is_regular_file(fs::symlink_status(path)))
-      throw std::invalid_argument("入力には通常のファイルが必要です: " + path.string());
-    arguments.push_back(fs::absolute(path).string());
+json inputHash(const fs::path& path, const fs::path& source) {
+  return {{"path", fs::absolute(path).lexically_normal().string()}, {"sha256", io::sha256File(source)}};
+}
+
+const char* sideModeName(SideMode mode) {
+  switch (mode) {
+  case SideMode::Hidden: return "hidden";
+  case SideMode::Fixed: return "fixed";
+  case SideMode::Adaptive: return "adaptive";
+  case SideMode::Fisher: return "fisher";
   }
-  if (!modelSnapshot.empty()) arguments.back() = fs::absolute(modelSnapshot).string();
-  io::runProcess(PROJECT10_INTEGRATED_CMAKE, arguments, fs::absolute(stage));
-  std::ifstream hashes(stage / "hashes.txt");
-  json inputs = json::array();
-  for (const auto& path : paths) {
-    std::string hash;
-    if (!(hashes >> hash) || hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
-      throw std::runtime_error("入力のSHA-256を読み取れません。");
-    inputs.push_back({{"path", fs::absolute(path).lexically_normal().string()}, {"sha256", hash}});
-  }
-  hashes.close();
-  fs::remove(stage / "hashes.txt");
-  return inputs;
+  throw std::logic_error("先手効果のモードが不正です。");
 }
 
 void run(const std::vector<std::string>& arguments, int runID, const std::string& profile,
          const fs::path& model, Clock::time_point started) {
   const auto directory = fs::path("runs") / io::runDirectoryName(runID);
-  if (!fs::is_directory(fs::symlink_status(directory))) throw std::invalid_argument("runディレクトリがありません。");
+  if (!fs::is_directory(fs::symlink_status(directory.parent_path())) ||
+      !fs::is_directory(fs::symlink_status(directory)))
+    throw std::invalid_argument("runsとrunの保存先は通常のディレクトリにしてください。");
   const auto lockPath = directory.parent_path() / ("." + directory.filename().string() + ".lock");
   const io::RunLock lock(lockPath);
   const auto destination = directory / ("integrated_" + profile);
@@ -178,9 +171,10 @@ void run(const std::vector<std::string>& arguments, int runID, const std::string
     io::neuralskill::requireRegularFile(model);
     snapshot = stage.path / "model.json";
     fs::copy_file(model, snapshot);
-    paths.push_back(model);
   }
-  const auto inputs = hashInputs(stage.path, paths, snapshot);
+  json inputs = json::array();
+  for (const auto& path : paths) inputs.push_back(inputHash(path, path));
+  if (!snapshot.empty()) inputs.push_back(inputHash(model, snapshot));
   const auto schedule = io::loadRatingConfig(runID, "TrueSkill", "runs", false, true);
   if (!hidden && !schedule.conditional)
     throw std::invalid_argument("先後を使うプロファイルには比較runの設定が必要です。");
@@ -200,8 +194,9 @@ void run(const std::vector<std::string>& arguments, int runID, const std::string
   const auto rows = replay(stage.path, runID, schedule, config, matches);
   const json manifest{
     {"schema_version", 1}, {"run_id", runID}, {"profile", profile}, {"git_commit", PROJECT10_INTEGRATED_GIT_SHA},
+    {"git_dirty", PROJECT10_INTEGRATED_GIT_DIRTY},
     {"arguments", arguments}, {"inputs", inputs}, {"model", provenance},
-    {"rating_config", {{"slope", config.slope}, {"initial_side_mean", config.initial_side_mean},
+    {"rating_config", {{"mode", sideModeName(config.mode)}, {"slope", config.slope}, {"initial_side_mean", config.initial_side_mean},
       {"initial_side_variance", config.initial_side_variance}, {"player_drift_variance", config.player_drift_variance},
       {"initial_player_variance", config.initial_player_variance}}},
     {"elapsed_seconds", std::chrono::duration<double>(Clock::now() - started).count()},
@@ -232,7 +227,7 @@ int main(int argc, char** argv) {
         profile != "zero-start" && profile != "hidden") throw std::invalid_argument(usage);
     if (cold ? argc != 3 : argc != 4 || std::string_view(argv[3]).empty()) throw std::invalid_argument(usage);
 #ifdef PROJECT10_INTEGRATED_TEST_FAKE
-    if (fs::current_path().parent_path() != fs::canonical(PROJECT10_INTEGRATED_TEST_ROOT))
+    if (!fs::equivalent(fs::current_path().parent_path(), PROJECT10_INTEGRATED_TEST_ROOT))
       throw std::invalid_argument("FakeはCTestの専用作業先で実行してください。");
 #endif
     run({argv + 1, argv + argc}, io::resolveOrPromptRunID({}), profile, cold ? fs::path{} : fs::path(argv[3]), started);

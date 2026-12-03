@@ -12,8 +12,6 @@
 #include <functional>
 #include <iosfwd>
 
-namespace project10::evaluation { struct IntegratedOnlineRow; }
-
 void writePlayers(const std::vector<int>& players, const std::string& outputPath);
 void writeMatches(const std::vector<Match>& matches, const std::string& outputPath);
 void writeLatentParameters(
@@ -48,10 +46,6 @@ void readPredictionsCsv(const std::string& path, evaluation::RankingEvaluator& e
 bool hasConditionalPredictions(const std::string& path);
 void consumePredictionsCsv(const std::string& path,
   const std::function<void(const evaluation::PredictionRow&)>& consume);
-void consumeConditionalPredictionsCsv(const std::string& path,
-  const std::function<void(const evaluation::PredictionRow&, int)>& consume);
-void consumeIntegratedOnlineCsv(const std::string& path,
-  const std::function<void(const evaluation::IntegratedOnlineRow&)>& consume);
 void readConditionalPredictionsCsv(const std::string& path,
   evaluation::MseEvaluator& positive, evaluation::MseEvaluator& negative);
 void readConditionalPredictionsCsv(const std::string& path,
