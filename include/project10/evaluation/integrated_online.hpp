@@ -1,0 +1,45 @@
+#pragma once
+
+#include "project10/evaluation/mse.hpp"
+#include "project10/ratings/integrated.hpp"
+#include "project10/simulation/matches.hpp"
+
+#include <optional>
+#include <string>
+
+namespace project10::evaluation {
+
+struct IntegratedOnlineRow {
+  int runID;
+  std::uint64_t matchID;
+  ratings::Fixture fixture;
+  ratings::Forecast forecast;
+};
+
+struct IntegratedOnlineMetrics { double logLoss, brier; };
+
+// online.csvをIDで履歴に結合し、全試合の平均を返す。非Hiddenでは先後照合済みの履歴を渡す。
+IntegratedOnlineMetrics evaluateIntegratedOnline(const std::string& path, int runID,
+  const std::vector<Match>& matches, bool hidden);
+
+// 先後別の真値CSVと5列または6列の予測CSVを読む。6列は予測の先後も等重みで平均する。
+struct IntegratedPairMetrics {
+  std::vector<MseResult> marginalMse;
+  double hiddenMseFloor;
+};
+IntegratedPairMetrics evaluateIntegratedPairs(const std::string& predictions,
+  const std::string& positiveTruth, const std::string& negativeTruth,
+  int runID, int numPlayers, int matchesPerPlayer, int interval);
+
+struct SeedMetric { std::uint64_t seed; double value; };
+struct PairedMetrics {
+  std::vector<SeedMetric> differences;
+  double mean;
+  std::optional<double> sampleStddev;  // 1組の場合は欠測。
+  std::size_t improvements;
+};
+
+// seedごとの候補値−基準値。負の差を改善と数える。欠落・重複・非有限値は例外。
+PairedMetrics summarizePairedMetrics(const std::vector<SeedMetric>& candidate,
+  const std::vector<SeedMetric>& baseline);
+}  // namespace project10::evaluation

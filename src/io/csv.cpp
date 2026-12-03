@@ -1,4 +1,5 @@
 #include "project10/io/csv.hpp"
+#include "project10/evaluation/integrated_online.hpp"
 #include "project10/io/run_lock.hpp"
 
 #include <fstream>
@@ -340,8 +341,10 @@ int side(const std::string& value) {
   return value == "1" ? 1 : -1;
 }
 
-template <typename Consume>
-void consumeConditionalPredictionsCsv(const std::string& path, Consume consume) {
+}  // namespace
+
+void consumeConditionalPredictionsCsv(const std::string& path,
+  const std::function<void(const evaluation::PredictionRow&, int)>& consume) {
   readCsv(path, "run_id,matches_per_player,player_a,player_b,z,predicted_p_a_wins", 6,
     [&](const auto& fields) {
       const evaluation::PredictionRow row{integer(fields[0]), integer(fields[1]),
@@ -349,7 +352,6 @@ void consumeConditionalPredictionsCsv(const std::string& path, Consume consume) 
       consume(row, side(fields[4]));
     });
 }
-}  // namespace
 
 void writeConditions(const std::vector<Match>& matches, const std::string& path) {
   std::ofstream file(path);
@@ -381,6 +383,17 @@ void readConditionalPredictionsCsv(const std::string& path,
   evaluation::RankingEvaluator& evaluator) {
   consumeConditionalPredictionsCsv(path, [&](const evaluation::PredictionRow& row, int z) {
     evaluator.addConditionalPrediction(row, z);
+  });
+}
+
+void consumeIntegratedOnlineCsv(const std::string& path,
+  const std::function<void(const evaluation::IntegratedOnlineRow&)>& consume) {
+  readCsv(path, "run_id,match_id,player_a,player_b,z,p_a,log_p_a,log_p_b", 8, [&](const auto& f) {
+    const int z = f[4] == "0" ? 0 : side(f[4]);
+    const double logA = finiteValue(f[6]), logB = finiteValue(f[7]);
+    if (logA > 0.0 || logB > 0.0) throw std::invalid_argument("対数確率は0以下で指定してください。");
+    consume({integer(f[0]), integer<std::uint64_t>(f[1]), {integer(f[2]), integer(f[3]), z},
+      {probability(f[5]), logA, logB}});
   });
 }
 
