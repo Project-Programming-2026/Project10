@@ -48,7 +48,7 @@ printf '31\n' | "$bin/project10_integrated" predict adaptive runs/run_0030/neura
 ## 担当コードの接続とテスト
 
 - モデル担当は `integrated.hpp` の `IntegratedRating` を実装します。ID は0始まりで、`z=+1` は A が先手です。平均は正規化レート単位、分散はその二乗単位です。互換用の個人遷移分散は `observe` 時に加えます。
-- CMake の `project10_integrated_rating` を再生 CLI と閉ループ CLI から共有します。`tests/integrated_rating_tests.cpp` を配置して再構成すると実モデルの単体テストが登録されます。本番ターゲットを有効にすると再生 CLI のテストも登録されます。
+- CMake の `project10_integrated_rating` を再生 CLI と閉ループ CLI から共有します。`tests/integrated_rating_tests.cpp` を配置して再構成すると実モデルの単体テストが登録されます。本番ターゲットを有効にすると、再生と既存の評価 CLI への接続テストも登録されます。
 - Fisher scoring と探索付きマッチングはそれぞれ `PROJECT10_ENABLE_INTEGRATED_SIDE` と `PROJECT10_ENABLE_INTEGRATED_MATCHING` で有効化します。Fisher を有効にしたモデルには `PROJECT10_INTEGRATED_HAS_SIDE` が定義されます。対応する本体とテストのファイル名は `cmake/IntegratedRating.cmake` に記載しています。参照分布、追加診断、RankNet と非線形曲線は後続の担当作業です。
 
 モデルが揃う前は既定設定でビルドし、`ctest --test-dir build/integrated --output-on-failure` を実行します。Fake 実行ファイルはビルド先の `tests/` に置き、`test-work/integrated_cli_fake/` でだけ再生できます。Fake の manifest に `test_fake` を記録します。

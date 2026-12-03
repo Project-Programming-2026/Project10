@@ -105,9 +105,10 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
       const auto rounds = seen / roundSize;
       if (rounds % run.interval != 0) continue;
       const auto h = rating.side();
+      const bool fixedMean = config.mode == SideMode::Hidden || config.mode == SideMode::Fixed;
       if (!std::isfinite(h.mean) || !std::isfinite(h.variance) ||
-          (config.mode == SideMode::Adaptive ? h.variance <= 0.0 :
-            h.variance != 0.0 || h.mean != config.initial_side_mean))
+          (config.mode == SideMode::Adaptive ? h.variance <= 0.0 : h.variance != 0.0) ||
+          (fixedMean && h.mean != config.initial_side_mean))
         throw std::domain_error("先手効果の平均または分散が不正です。");
       side << runID << ',' << seen << ',' << h.mean << ',' << h.variance << '\n';
       ++sideRows;
