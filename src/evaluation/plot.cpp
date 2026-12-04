@@ -19,8 +19,9 @@
 namespace project10::evaluation {
 namespace {
 namespace fs = std::filesystem;
-const auto algorithms = io::ratingMethods(true);
-const char* colors[]{"#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"};
+const auto algorithms = io::ratingMethods(true, true, true);
+const char* colors[]{"#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9",
+                     "#882255", "#117733", "#332288"};
 
 struct RankingMetricSpec {
   const char* stem; const char* label; int column; bool capAtOne;
@@ -72,6 +73,8 @@ std::string runAlgorithmLabel(const std::string& method, const std::string& scen
   if (method == "AdvantageElo") return "Advantage-Elo (" + (scenario.empty() ? std::string("S0") : scenario) + ")";
   if (method == "rankedGlicko2")
     return fixedRef ? "ranked Glicko-2 (fixed baseline)" : smoke ? "ranked Glicko-2 (smoke only)" : "ranked Glicko-2 (independent ref.)";
+  if (method == "NeuralSkillProbit") return "NeuralSkill (probit)";
+  if (method == "NeuralSkillLogistic") return "NeuralSkill (logistic)";
   return method;
 }
 
@@ -332,7 +335,8 @@ void plotRun(int runID, bool png, const std::string& name,
   for (const auto& algorithm : algorithms) {
     const auto item = config.mseFiles.find(algorithm);
     if (item == config.mseFiles.end()) {
-      log << "省略: " << algorithm << "（files.mseに未指定）\n";
+      if (io::neuralSkillCurve(algorithm).empty())
+        log << "省略: " << algorithm << "（files.mseに未指定）\n";
       continue;
     }
     const auto path = run / item->second;
@@ -353,7 +357,11 @@ void plotRun(int runID, bool png, const std::string& name,
   if (ranking) {
     for (const auto& algorithm : algorithms) {
       const auto item = config.rankingFiles.find(algorithm);
-      if (item == config.rankingFiles.end()) { log << "省略(順位): " << algorithm << "（files.rankingに未指定）\n"; continue; }
+      if (item == config.rankingFiles.end()) {
+        if (io::neuralSkillCurve(algorithm).empty())
+          log << "省略(順位): " << algorithm << "（files.rankingに未指定）\n";
+        continue;
+      }
       const auto path = run / item->second;
       const auto status = fs::symlink_status(path);
       if (!fs::exists(status)) { log << "省略(順位): " << algorithm << "（順位評価ファイルなし: " << item->second << "）\n"; continue; }

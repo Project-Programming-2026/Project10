@@ -56,7 +56,7 @@ void prepareWorker(const fs::path& directory, const fs::path& run, int runID,
   io::writeRatingSnapshot(runID, workerRun);
   for (const auto* name : {"players.csv", "matches.csv"})
     fs::copy_file(run / name, workerRun / name);
-  if (comparison && method == "AdvantageElo")
+  if (comparison && (method == "AdvantageElo" || !io::neuralSkillCurve(method).empty()))
     fs::copy_file(run / "conditions.csv", workerRun / "conditions.csv");
   if (method == "rankedGlicko2") {
     const auto baseline = directory / "samples/glicko_baseline";
@@ -64,6 +64,76 @@ void prepareWorker(const fs::path& directory, const fs::path& run, int runID,
     fs::copy_file(project10::evaluation::fixedReferenceDirectory(runID) / "glicko2_rating.csv",
                   baseline / "glicko2_rating.csv");
   }
+}
+
+std::string neuralModelFilename(const std::string& method) {
+  return "neuralskill_" + std::string(io::neuralSkillCurve(method)) + ".json";
+}
+
+void validateTrainingConfig(const io::SimulationConfig& target, const io::SimulationConfig& training) {
+  if (training.runID != *target.neuralSkillTrainingRun || training.abilitySeed == target.abilitySeed ||
+      training.matchingSeed == target.matchingSeed || training.resultSeed == target.resultSeed ||
+      (target.conditional && (!training.conditional || training.conditionSeed == target.conditionSeed)))
+    throw std::runtime_error("NeuralSkillの学習用runには、評価用と異なる能力・対戦組み合わせ・勝敗のシードと、条件付き評価では異なる条件割り当てのシードが必要です。");
+}
+
+// 学習データを複製してから子プロセスへ渡す。評価runの正解情報は読み込まない。
+fs::path prepareNeuralModels(const fs::path& workspace, const fs::path& models,
+    const io::SimulationConfig& target, const std::vector<std::string>& methods,
+    const project10::evaluation::ReusePlan& plan, const std::string& program) {
+  if (fs::exists(fs::symlink_status(models))) {
+    if (!fs::is_directory(fs::symlink_status(models)) ||
+        !fs::is_regular_file(fs::symlink_status(models / "config.json")))
+      throw std::runtime_error("保存済みNeuralSkillモデルの設定が見つかりません。");
+    validateTrainingConfig(target, io::loadSimulationConfigFile(models / "config.json"));
+    for (const auto& method : methods) {
+      if (!io::neuralSkillCurve(method).empty() &&
+          !fs::is_regular_file(fs::symlink_status(models / neuralModelFilename(method))))
+        throw std::runtime_error("保存済みNeuralSkillモデルが見つかりません: " + method);
+    }
+    return {};
+  }
+  for (const auto& method : plan.predictions) {
+    if (!io::neuralSkillCurve(method).empty())
+      throw std::runtime_error("保存済み予測に対応するNeuralSkillモデルが見つかりません。");
+  }
+
+  const int trainingID = *target.neuralSkillTrainingRun;
+  const auto trainingName = io::runDirectoryName(trainingID);
+  const auto source = fs::path("runs") / trainingName;
+  const auto worker = workspace / "training";
+  const auto workerRun = worker / "runs" / trainingName;
+  std::string trainingConfig;
+  {
+    const io::RunLock lock(source.parent_path() / ("." + trainingName + ".lock"));
+    if (!fs::is_directory(fs::symlink_status(source)) ||
+        !fs::is_regular_file(fs::symlink_status(source / "config.json")))
+      throw std::runtime_error("NeuralSkillの学習用runが見つかりません: " + source.string());
+    const auto training = io::loadConfig(trainingID, "runs");
+    validateTrainingConfig(target, training);
+    trainingConfig = training.sourceText;
+    fs::create_directories(workerRun);
+    io::writeRatingSnapshot(trainingID, workerRun);
+    std::vector<std::string> inputs{"players.csv", "matches.csv"};
+    if (target.conditional) inputs.push_back("conditions.csv");
+    for (const auto& file : inputs) {
+      if (!fs::is_regular_file(fs::symlink_status(source / file)))
+        throw std::runtime_error("学習用の入力CSVが見つかりません: " + (source / file).string());
+      fs::copy_file(source / file, workerRun / file);
+    }
+  }
+  const auto stdinPath = worker / "stdin.txt";
+  writeText(stdinPath, std::to_string(trainingID) + "\n");
+  for (const auto& method : methods) {
+    const auto curve = io::neuralSkillCurve(method);
+    if (curve.empty()) continue;
+    std::vector<std::string> args{"fit", std::string(curve)};
+    if (target.conditional) args.push_back("--side");
+    std::cout << method << "学習" << std::endl;
+    io::runProcess(program, args, worker, stdinPath);
+  }
+  writeText(workerRun / "config.json", trainingConfig);
+  return workerRun;
 }
 
 void publishPredictions(const fs::path& workerRun, const fs::path& run, int runID,
@@ -129,6 +199,7 @@ int main(int argc, char** argv) {
                      "既定では4手法を実行します。--all-methodsを指定すると、固定の参照分布を使って6手法を実行します。\n"
                      "--comparisonを指定すると、先手・後手の条件付き評価を行います。6手法を評価する場合は--all-methodsも指定してください。\n"
                      "--rankingを指定すると、順位距離の評価CSVとグラフも生成します。\n"
+                     "設定のneuralskill_training_runを指定すると、NeuralSkill（probit・logistic）とRankNetを追加で評価します。\n"
                      "--jobs 2を指定すると、最大2手法の予測CSVを並列に生成します。既定は1です。\n";
         return 0;
       } else throw std::invalid_argument("不正なオプションです: " + option);
@@ -147,7 +218,8 @@ int main(int argc, char** argv) {
     const auto simulation = io::loadConfig(runID);
     if (simulation.conditional != comparison)
       throw std::runtime_error("comparison設定と--comparisonは両方を指定してください。");
-    const auto methods = io::ratingMethods(allMethods || comparison, allMethods);
+    const auto methods = io::ratingMethods(allMethods || comparison, allMethods,
+                                           simulation.neuralSkillTrainingRun.has_value());
     for (const auto& method : methods) {
       const auto config = io::loadRatingConfig(runID, method, "configs");
       if (method == "Glicko2" && (config.period != 10 || config.interval != 10 ||
@@ -169,19 +241,25 @@ int main(int argc, char** argv) {
     fs::create_directories("runs");
     const auto lockPath = run.parent_path() / ("." + run.filename().string() + ".lock");
     const io::RunLock lock(lockPath);
+    const Workspace workspace(lockPath / "predictions");
     project10::evaluation::ReusePlan plan;
     if (reuse) {
       stage = "再利用検証";
       plan = project10::evaluation::inspectReusableRun(runID, lock, allMethods, comparison, -1, ranking);
       std::cout << "再利用: 生成済み共通入力\n";
-    } else {
+    }
+    const auto models = run / "neuralskill_models";
+    const auto neuralProgram = sibling(argv[0], "project10_neuralskill");
+    fs::path stagedModels;
+    if (simulation.neuralSkillTrainingRun) {
+      stage = "NeuralSkill学習";
+      stagedModels = prepareNeuralModels(workspace.path, models, simulation, methods, plan, neuralProgram);
+    }
+    if (!reuse) {
       stage = "生成";
       std::cout << stage << '\n' << std::flush;
       if (!project10::simulation::generateRun(runID, {}, &lock))
         throw std::runtime_error("既存runへの上書きはできません。新しいrun IDを指定するか、--reuse-existingで既存の成果物を再利用してください。");
-    }
-    const Workspace workspace(lockPath / "predictions");
-    if (!reuse) {
       const std::string mode = allMethods ? (comparison ? "conditional_fixed_reference_v1" :
         "six_method_fixed_reference_v1") : comparison ? "conditional_comparison_v1" : "";
       writeText(workspace.path / "marker.json", "{\"schema_version\":1,\"producer\":\"project10_run\",\"run_id\":" +
@@ -197,6 +275,7 @@ int main(int argc, char** argv) {
         fs::create_hard_link(workspace.path / "reference-ratings.csv", saved / "glicko2_rating.csv");
       }
     }
+    if (!stagedModels.empty()) fs::rename(stagedModels, models);
     const auto stdinPath = workspace.path / "stdin.txt";
     writeText(stdinPath, std::to_string(runID) + "\n");
     for (std::size_t first = 0; first < methods.size();) {
@@ -212,6 +291,13 @@ int main(int argc, char** argv) {
         std::cout << stage << '\n' << std::flush;
         const auto directory = batch.path / method;
         prepareWorker(directory, run, runID, method, comparison);
+        if (!io::neuralSkillCurve(method).empty()) {
+          children[next - first] = std::make_unique<io::ChildProcess>(neuralProgram,
+            std::vector<std::string>{"predict", (models / neuralModelFilename(method)).string()},
+            directory, stdinPath);
+          ++started;
+          continue;
+        }
         const bool direct = method != "Glicko" && method != "TrueSkill";
         const auto program = sibling(argv[0], direct ? "project10_predict" :
           (method == "Glicko" ? "project10_glicko" : "project10_trueskill"));

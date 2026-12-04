@@ -75,6 +75,25 @@ v4は試合前に定まる重み `w` を使い、観測した結果の尤度を 
 従来のガウス分布モデルでは `--propagate` が局所伝播、`--weighted` が局所伝播と重み付けを有効にする。
 後者では全試合分の `weights.csv` を `match_id,weight` 形式で用意する。
 
+### `project10_run` から学習と評価を行う
+
+設定例の `configs/run_0008/config.json` を学習用と評価用にコピーし、それぞれの `run_id` を新しい値にする。学習用の能力・対戦組み合わせ・勝敗のシードは、評価用の対応するシードと異なる値にする。
+例として学習用を13、評価用を14とする場合、`configs/run_0014/config.json` の最上位に
+`"neuralskill_training_run": 13` を設定する。スキルマッチで比較する場合は、各runの設定で `"matchmaking": "glicko2_skill"` を指定する。
+
+```bash
+printf '13\n' | ./build/dev/project10
+printf '14\n' | ./build/dev/project10_run --all-methods --ranking --jobs 3 --png
+```
+
+一括実行は NeuralSkill のプロビット・ロジスティックと RankNet を学習し、評価用runの同じ `matches.csv` を既存手法と追加3手法に渡す。追加3手法は別の履歴で事前に学習するため、評価用の履歴だけを使う手法とは学習条件が異なる。
+`--comparison` では学習側にも先手・後手の条件付きrunを使い、条件割り当てのシードも評価用と異なる値にする。追加3手法は先手・後手を使って学習し、条件別の勝率を出力する。
+
+評価用runの `neuralskill_models/` に、モデルJSONと学習用の設定・入力CSVを保存する。
+予測CSVの名前は `neuralskill_probit.csv`、`neuralskill_logistic.csv`、`neuralskill_neural.csv`。
+共通評価は対応する `*_mse.csv` と、`--ranking` 指定時の `*_ranking.csv` を出力する。比較グラフは `graphs/` に保存する。
+`--reuse-existing` は保存済みモデルを使い、不足した予測や評価を補う。
+
 ### 入力の検証
 
 モデルJSONと `weights.csv` は通常のファイルだけを受け付け、シンボリックリンクとディレクトリを拒否する。
