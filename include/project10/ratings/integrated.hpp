@@ -1,5 +1,7 @@
 #pragma once
 
+#include "project10/player.hpp"
+
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -53,12 +55,22 @@ public:
   void observe(const Fixture&, int result_a);
   // 現在の個人状態を値で返す。範囲外IDには例外を送出する。
   Marginal player(int id) const;
+  // ID順の内部状態を参照する。players()[id].id == id。observeは並びとサイズを保つ。
+  const std::vector<Player>& players() const noexcept { return players_; }
   // 現在の先手効果を値で返す。
   Marginal side() const;
 
 private:
+  static std::vector<Player> makePlayers(int num_players, double variance) {
+    if (num_players < 2) throw std::invalid_argument("選手は2人以上必要です。");
+    std::vector<Player> players;
+    players.reserve(num_players);
+    for (int id = 0; id < num_players; ++id) players.push_back({id, 0.0, variance});
+    return players;
+  }
+
   RatingConfig config_;
-  std::vector<Marginal> players_;
+  std::vector<Player> players_;
   Marginal side_;
 };
 }  // namespace project10::ratings

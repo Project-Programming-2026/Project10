@@ -89,4 +89,8 @@ if(BUILD_TESTING)
   target_compile_definitions(project10_integrated_test_fake PRIVATE PROJECT10_INTEGRATED_TEST_FAKE
     PROJECT10_INTEGRATED_TEST_ROOT="${CMAKE_CURRENT_BINARY_DIR}/test-work/integrated_cli_fake")
   add_integrated_cli_test(integrated_cli_fake project10_integrated_test_fake)
+  add_executable(integrated_player_view_tests tests/integrated_player_view_tests.cpp tests/integrated_fake.cpp)
+  target_link_libraries(integrated_player_view_tests PRIVATE project10_core)
+  integrated_warnings(integrated_player_view_tests)
+  add_test(NAME integrated_player_view COMMAND integrated_player_view_tests)
 endif()

@@ -48,6 +48,8 @@ printf '31\n' | "$bin/project10_integrated" predict adaptive runs/run_0030/neura
 ## 担当コードの接続とテスト
 
 - モデル担当は `integrated.hpp` の `IntegratedRating` を実装します。ID は0始まりで、`z=+1` は A が先手です。平均は正規化レート単位、分散はその二乗単位です。互換用の個人遷移分散は `observe` 時に加えます。
+- 共通の選手型は `include/project10/player.hpp` の `project10::Player` です。モデルのコンストラクタでは `makePlayers(num_players, cfg.initial_player_variance)` で初期化し、`players_[id].id == id` を保ちます。更新時は各要素の平均と分散を書き換えます。`player(id)` と `side()` は引き続き `Marginal` を値で返します。
+- マッチングでは `rating.players()` の戻り値を `const std::vector<project10::Player>&` で受け取ります。レーティングが保持する配列に直接アクセスでき、次の `observe` 後には同じ参照から更新後の値を読めます。
 - CMake の `project10_integrated_rating` を再生 CLI と閉ループ CLI から共有します。`tests/integrated_rating_tests.cpp` を配置して再構成すると実モデルの単体テストが登録されます。本番ターゲットを有効にすると、再生と既存の評価 CLI への接続テストも登録されます。
 - Fisher scoring と探索付きマッチングはそれぞれ `PROJECT10_ENABLE_INTEGRATED_SIDE` と `PROJECT10_ENABLE_INTEGRATED_MATCHING` で有効化します。Fisher を有効にしたモデルには `PROJECT10_INTEGRATED_HAS_SIDE` が定義されます。対応する本体とテストのファイル名は `cmake/IntegratedRating.cmake` に記載しています。参照分布、追加診断、RankNet と非線形曲線は後続の担当作業です。
 

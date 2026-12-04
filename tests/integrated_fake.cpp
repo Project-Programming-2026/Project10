@@ -15,7 +15,7 @@ void validateFixture(const Fixture& f, std::size_t players, SideMode mode) {
 
 // Test-only state transitions make missing, early, or repeated observations visible.
 IntegratedRating::IntegratedRating(int num_players, RatingConfig cfg)
-    : config_(cfg), players_(num_players, {0, cfg.initial_player_variance}),
+    : config_(cfg), players_(makePlayers(num_players, cfg.initial_player_variance)),
       side_{cfg.initial_side_mean, cfg.initial_side_variance} {}
 
 Forecast IntegratedRating::predict(const Fixture& f) const {
@@ -37,6 +37,9 @@ void IntegratedRating::observe(const Fixture& f, int result_a) {
   }
 }
 
-Marginal IntegratedRating::player(int id) const { return players_.at(id); }
+Marginal IntegratedRating::player(int id) const {
+  const auto& entry = players_.at(id);
+  return {entry.mean, entry.variance};
+}
 Marginal IntegratedRating::side() const { return side_; }
 }  // namespace project10::ratings
