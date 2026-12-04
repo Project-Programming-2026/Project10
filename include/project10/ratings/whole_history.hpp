@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace project10::ratings {
@@ -24,6 +25,9 @@ struct WholeHistoryEstimate {
 };
 
 // 観測した試合を保持し、refit()またはrefitWithSweeps()で推定し直す。前回の推定値から計算を始める。
+// 保持している試合は、相手ごとに「対戦数と勝数」へまとめる。能力が変化しないモデルでは、同じ2人の試合は
+// どれもレート差だけで決まるので、まとめても対数尤度・勾配・ヘッセ行列は変わらない。1回の更新の計算量は、
+// 各人の試合数ではなく、対戦した相手の数（人数−1以下）に比例する。
 class WholeHistoryEstimator {
 public:
   // priorRatingDeviationは全員に共通の事前分布N(1500, priorRatingDeviation²)の標準偏差（レート尺度）。
@@ -45,11 +49,19 @@ public:
   const std::vector<WholeHistoryEstimate>& refitWithSweeps(int sweeps);
 
 private:
+  // 同じ相手との、保持している試合をまとめた記録。勝敗は0か1なので、整数で正確に足し引きできる。
+  struct Record {
+    int opponent;
+    int games;  // 対戦数
+    int wins;   // そのうち自分が勝った数
+  };
+  // 固定ラグで、古いまとまりを取り込むために1試合ずつ持つ記録。
   struct Game {
     int opponent;
-    double score;        // 自分の勝ち1・負け0
+    int score;           // 自分の勝ち1・負け0
     std::size_t batch;   // 追加したまとまりの番号（0から）
   };
+  void addResult(int player, int opponent, int score);  // 1試合の結果を自分の記録へ加える
   double sweep();  // 全員を1回ずつ更新し、更新幅の最大値（Glicko-2尺度）を返す
   const std::vector<WholeHistoryEstimate>& updateEstimates();  // 現在の解でRDを求め、レート尺度へ戻す
   void absorbOldBatches();  // 保持数を超えた古いまとまりを各人の正規分布へ取り込み、試合を捨てる
@@ -59,7 +71,9 @@ private:
   // 各人の正規分布（Glicko-2尺度の平均と精度）。初めは事前分布N(0, φ0²)で、取り込むたびに更新する。
   std::vector<double> anchorMeans_;
   std::vector<double> anchorPrecisions_;
-  std::vector<std::vector<Game>> games_;  // 保持している試合（各人、追加した順）
+  std::vector<std::vector<Record>> records_;  // 相手ごとの記録（各人、初めて対戦した順）
+  std::vector<std::unordered_map<int, std::size_t>> recordIndex_;  // 相手のID → records_[自分]の添字
+  std::vector<std::vector<Game>> games_;  // 固定ラグだけで使う、まだ取り込んでいない試合（各人、追加した順）
   std::vector<double> scaledRatings_;  // Glicko-2尺度の推定値（前回の解）
   std::vector<WholeHistoryEstimate> estimates_;
 };

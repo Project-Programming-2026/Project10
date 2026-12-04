@@ -16,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -324,6 +325,49 @@ void testWindowAbsorptionByHand() {
           "Windowed RD differs from the hand calculation");
 }
 
+// 全試合を保持するときは、同じ相手との試合を対戦数と勝数にまとめる。1試合ずつ足す別の実装と、
+// 回数を決めた更新の途中の値・RDまで一致することを確かめる。同じ2人が何度も対戦し、
+// 試合を2回に分けて追加する（まとまりをまたいで同じ相手の記録へ足す）履歴を使う。
+void testAggregationMatchesPerGame() {
+  constexpr int numPlayers = 6;
+  constexpr int sweeps = 3;
+  constexpr double priorRD = 210.0;
+  const double priorPrecision = std::pow(scaleFactor / priorRD, 2);
+  const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 101);
+  const auto matches = generateMatches(abilities, 40, 1, 1.0, 102, 103);  // 15組が平均8回ずつ対戦する
+  // 1試合ずつのGauss–Seidel法（Glicko-2尺度、初期値0）。
+  std::vector<double> ratings(numPlayers, 0.0);
+  const auto perGame = [&](int player) {
+    double gradient = -ratings[player] * priorPrecision;
+    double information = priorPrecision;
+    for (const Match& match : matches) {
+      if (match.playerA != player && match.playerB != player) continue;
+      const bool isA = match.playerA == player;
+      const double expected = logistic(ratings[player] - ratings[isA ? match.playerB : match.playerA]);
+      gradient += (isA ? match.resultA : 1 - match.resultA) - expected;
+      information += expected * (1.0 - expected);
+    }
+    return std::pair{gradient, information};
+  };
+  for (int sweep = 0; sweep < sweeps; sweep++) {
+    for (int player = 0; player < numPlayers; player++) {
+      const auto [gradient, information] = perGame(player);
+      ratings[player] += gradient / information;
+    }
+  }
+  WholeHistoryEstimator estimator(numPlayers, priorRD);
+  const auto half = matches.begin() + static_cast<std::ptrdiff_t>(matches.size() / 2);
+  estimator.addMatches({matches.begin(), half});
+  estimator.addMatches({half, matches.end()});
+  const auto estimates = estimator.refitWithSweeps(sweeps);
+  for (int player = 0; player < numPlayers; player++) {
+    const double rd = scaleFactor / std::sqrt(perGame(player).second);
+    require(std::abs(estimates[player].rating - (1500.0 + scaleFactor * ratings[player])) < 1e-9 &&
+            std::abs(estimates[player].ratingDeviation - rd) < 1e-9,
+            "Aggregated records differ from the per-game calculation");
+  }
+}
+
 void testInvalidInputs() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double infinity = std::numeric_limits<double>::infinity();
@@ -390,6 +434,7 @@ int main() {
     testCheckpointsWithOptions();
     testWindowBeforeAbsorption();
     testWindowAbsorptionByHand();
+    testAggregationMatchesPerGame();
     testInvalidInputs();
     std::cout << "Whole-history unit tests passed\n";
   } catch (const std::exception& error) {
