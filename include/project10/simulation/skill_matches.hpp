@@ -17,3 +17,11 @@ public:
 };
 
 void generateSkillMatches(int runID);
+
+namespace project10::io {
+struct SimulationConfig;
+}
+namespace project10::simulation {
+std::vector<Match> generateGlicko2SkillMatches(const io::SimulationConfig& config,
+  const std::vector<int>& ids, const std::vector<double>& parameters);
+}

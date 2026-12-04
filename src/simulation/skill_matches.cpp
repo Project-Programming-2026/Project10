@@ -20,6 +20,7 @@
 #include <numeric>
 #include <limits>
 #include <cmath>
+#include <utility>
 using namespace std;
 namespace fs = filesystem;
 
@@ -76,15 +77,48 @@ vector<pair<int,int>> makeSkillPairs(
     return pairs;
 }
 
-void simurate(
-    RatingSystem& system,
-    int runID
-){
-    auto config = project10::io::loadConfig(runID,"runs");
+vector<Match> simulate(RatingSystem& system, const project10::io::SimulationConfig& config,
+                       vector<Player> players, int ratingPeriodMatches) {
     std::mt19937_64 resultRng(config.resultSeed);
     std::mt19937_64 conditionRng(config.conditionSeed);
     std::bernoulli_distribution firstSide(0.5);
 
+    vector<Match> totalMatches;
+    std::mt19937_64 matchingRng(config.matchingSeed);
+    for(int i = 0; i < config.matchesPerPlayer / ratingPeriodMatches; i++){
+        shuffle(players.begin(), players.end(), matchingRng);
+        stable_sort(players.begin(),players.end(),[](const Player& p1, const Player& p2){return p1.rating < p2.rating;});
+        vector<Match> matches;
+        set<pair<int,int>> playedPairs;
+        for (int j = 0; j < ratingPeriodMatches; ++j){
+            vector<pair<int,int>> pairs = makeSkillPairs(players,playedPairs);
+            for(pair<int,int> pair: pairs){
+                playedPairs.insert(minmax(players[pair.first].id, players[pair.second].id));
+                const int condition = config.conditional ? (firstSide(conditionRng) ? 1 : -1) : 1;
+                const double probability = project10::simulation::winProbability(
+                    players.at(pair.first).parameter, players.at(pair.second).parameter, config.winModel, config.sideAdvantage, condition
+                );
+                std::bernoulli_distribution result(probability);
+                matches.push_back({
+                    static_cast<std::uint64_t>(totalMatches.size() + matches.size()),
+                    static_cast<int>((totalMatches.size() + matches.size()) /
+                                     (config.numPlayers / 2) / config.ratingPeriodMatchesPerPlayer),
+                    players.at(pair.first).id, players.at(pair.second).id, result(resultRng) ? 1 : 0, condition
+                });
+            }
+        }
+        system.update(matches);
+        for(Player& p:players) p.rating = system.getRating(p.id);
+        totalMatches.insert(totalMatches.end(),matches.begin(),matches.end());
+    }
+  return totalMatches;
+}
+
+void simulateFromRun(
+    RatingSystem& system,
+    int runID
+){
+    auto config = project10::io::loadConfig(runID,"runs");
     fs::path outputMatchesFileName, outputConditionFileName = "errorFile";
     cout << "Output file name (matches)?: ";
     cin >> outputMatchesFileName;
@@ -137,38 +171,27 @@ void simurate(
     in_players.close();
 
 
-    vector<Match> totalMatches;
-    std::mt19937_64 matchingRng(config.matchingSeed);
-    for(int i = 0; i < config.matchesPerPlayer / ratingPeriodMatches; i++){
-        shuffle(players.begin(), players.end(), matchingRng);
-        stable_sort(players.begin(),players.end(),[](const Player& p1, const Player& p2){return p1.rating < p2.rating;});
-        vector<Match> matches;
-        set<pair<int,int>> playedPairs;
-        for (int j = 0; j < ratingPeriodMatches; ++j){
-            vector<pair<int,int>> pairs = makeSkillPairs(players,playedPairs);
-            for(pair<int,int> pair: pairs){
-                playedPairs.insert(minmax(players[pair.first].id, players[pair.second].id));
-                const int condition = config.conditional ? (firstSide(conditionRng) ? 1 : -1) : 1;
-                const double probability = project10::simulation::winProbability(
-                    players.at(pair.first).parameter, players.at(pair.second).parameter, config.winModel, config.sideAdvantage, condition
-                );
-                std::bernoulli_distribution result(probability);
-                matches.push_back({
-                    static_cast<std::uint64_t>(totalMatches.size() + matches.size()),
-                    static_cast<int>(totalMatches.size() + matches.size()) / (config.ratingPeriodMatchesPerPlayer * config.numPlayers / 2),
-                    players.at(pair.first).id, players.at(pair.second).id, result(resultRng) ? 1 : 0, condition
-                });
-            }
-        }
-        system.update(matches);
-        for(Player& p:players) p.rating = system.getRating(p.id);
-        totalMatches.insert(totalMatches.end(),matches.begin(),matches.end());
-    }
+    const auto totalMatches = simulate(system, config, std::move(players), ratingPeriodMatches);
     writeMatches(totalMatches, (runDir / outputMatchesFileName).string());
     if(config.conditional) project10::io::writeConditions(totalMatches, (runDir / outputConditionFileName).string());
 }
 
 }
+
+namespace project10::simulation {
+
+std::vector<Match> generateGlicko2SkillMatches(const io::SimulationConfig& config,
+    const std::vector<int>& ids, const std::vector<double>& parameters) {
+  Glicko2System system(ids);
+  std::vector<Player> players;
+  players.reserve(ids.size());
+  for (int id : ids) {
+    players.push_back({id, system.getRating(id), parameters.at(id)});
+  }
+  return simulate(system, config, std::move(players), config.ratingPeriodMatchesPerPlayer);
+}
+
+}  // namespace project10::simulation
 
 void generateSkillMatches(int runID){
     string algorithm;
@@ -179,7 +202,7 @@ void generateSkillMatches(int runID){
     //スキルマッチに対応した手法は以下を更新
     if(algorithm == "Elo") throw runtime_error("スキルマッチ未対応の手法です");
     else if(algorithm == "Glicko") throw runtime_error("スキルマッチ未対応の手法です");
-    else if(algorithm == "Glicko2") {Glicko2System system(runDir); simurate(system,runID);}
+    else if(algorithm == "Glicko2") {Glicko2System system(runDir); simulateFromRun(system,runID);}
     else if(algorithm == "TrueSkill") throw runtime_error("スキルマッチ未対応の手法です");
     else if(algorithm == "AdvantageElo") throw runtime_error("スキルマッチ未対応の手法です");
     else if(algorithm == "rankedGlicko2") throw runtime_error("スキルマッチ未対応の手法です");
