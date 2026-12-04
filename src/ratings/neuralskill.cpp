@@ -1,4 +1,8 @@
 #include "project10/ratings/neuralskillv2.hpp"
+#include "neuralskill_integration.hpp"
+#ifdef PROJECT10_HAS_CUDA
+#include "neuralskill_cuda.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -15,10 +19,13 @@
 namespace project10::ratings {
 namespace {
 
-constexpr double beta = 25.0 / 6.0;
-constexpr double tau = 25.0 / 300.0;
-const double matchNoise = std::sqrt(2.0) * beta;
-const double logSqrtTwoPi = 0.5 * std::log(2.0 * std::acos(-1.0));
+using neural_detail::Projection;
+using neural_detail::cdf;
+using neural_detail::logCdf;
+using neural_detail::logSqrtTwoPi;
+using neural_detail::matchNoise;
+using neural_detail::score;
+using neural_detail::tau;
 
 void validateModel(const NeuralSkillModel& model) {
   if (!(model.slope >= 0.2 && model.slope <= 4.0) ||
@@ -29,81 +36,14 @@ void validateModel(const NeuralSkillModel& model) {
   }
 }
 
-double score(double x, const NeuralSkillModel& model) {
-  return model.slope * (model.bend == 0.0 ? x :
-    (1.0 - model.bend) * x + model.bend * std::tanh(x));
-}
-
-double cdf(double t, WinCurve curve) {
-  if (curve == WinCurve::Logistic) {
-    const double ratio = std::exp(-std::abs(t));
-    return (t >= 0.0 ? 1.0 : ratio) / (1.0 + ratio);
-  }
-  return 0.5 * std::erfc(-t / std::sqrt(2.0));
-}
-
-double logCdf(double t, WinCurve curve) {
-  if (curve == WinCurve::Logistic) return std::min(t, 0.0) - std::log1p(std::exp(-std::abs(t)));
-  if (t >= -10.0) return std::log(cdf(t, curve));
-  const double y = -t;
-  double fraction = 0.0;
-  for (int k = 80; k >= 1; --k) fraction = k / (y + fraction);
-  return -0.5 * t * t - logSqrtTwoPi - std::log(y + fraction);
-}
-
 double location(const TrueSkillRating& a, const TrueSkillRating& b, int condition,
                 const NeuralSkillModel& model) {
   if (model.usesSide && condition != -1 && condition != 1) {
     throw std::invalid_argument("NeuralSkillの先後は±1で指定してください。");
   }
-  const double center = (a.mu - b.mu) / matchNoise + condition * model.side;
+  const double center = neural_detail::location(a.mu, b.mu, condition, model.side);
   if (!std::isfinite(center)) throw std::overflow_error("NeuralSkillの実力差が数値範囲を超えました。");
   return center;
-}
-
-struct Projection {
-  double logMass;
-  double mean;
-  double variance;
-};
-
-using Moments = std::array<double, 3>;
-
-template <typename Function>
-Moments adaptiveIntegral(const Function& density, double low, double high, int depth = 24) {
-  // Gauss 7点とKronrod 15点で、事後分布の3つのモーメントを照合する。
-  constexpr std::array<double, 8> nodes{{0, .20778495500789847, .40584515137739717,
-    .58608723546769113, .74153118559939444, .86486442335976907,
-    .94910791234275852, .99145537112081264}};
-  constexpr std::array<double, 8> kronrod{{.20948214108472783, .20443294007529889,
-    .19035057806478541, .16900472663926790, .14065325971552592,
-    .10479001032225018, .06309209262997855, .022935322010529225}};
-  constexpr std::array<double, 4> gauss{{.41795918367346939, .38183005050511894,
-    .27970539148927667, .12948496616886969}};
-  const double middle = low + (high - low) / 2, half = (high - low) / 2;
-  Moments fine{}, coarse{};
-  for (std::size_t i = 0; i < nodes.size(); ++i) {
-    const auto left = density(middle - half * nodes[i]);
-    const auto right = i == 0 ? Moments{} : density(middle + half * nodes[i]);
-    for (std::size_t j = 0; j < fine.size(); ++j) {
-      const double value = half * (left[j] + right[j]);
-      fine[j] += kronrod[i] * value;
-      if (i % 2 == 0) coarse[j] += gauss[i / 2] * value;
-    }
-  }
-  bool converged = true;
-  for (std::size_t j = 0; j < fine.size(); ++j) {
-    converged &= std::isfinite(fine[j]) &&
-      std::abs(fine[j] - coarse[j]) <= 1e-11 * (fine[0] + std::abs(fine[j])) + 1e-300;
-  }
-  if (converged) return fine;
-  if (depth == 0 || middle == low || middle == high) {
-    throw std::runtime_error("NeuralSkillの数値積分が収束しません。");
-  }
-  auto result = adaptiveIntegral(density, low, middle, depth - 1);
-  const auto right = adaptiveIntegral(density, middle, high, depth - 1);
-  for (std::size_t j = 0; j < result.size(); ++j) result[j] += right[j];
-  return result;
 }
 
 Projection integrate(double center, double width, int sign, const NeuralSkillModel& model,
@@ -125,60 +65,13 @@ Projection integrate(double center, double width, int sign, const NeuralSkillMod
     return {logCdf(t, WinCurve::Probit), sign * ratio * v,
             1.0 - ratio * ratio * std::clamp(w, 0.0, 1.0)};
   }
-  // 敗北を勝利へ反転し、尤度をzの単調増加関数に揃える。
-  center *= sign;
-  const auto logDensity = [&](double z) {
-    return -0.5 * z * z + importance * logCdf(score(center + width * z, model), model.curve);
-  };
-  // 観測確率がアンダーフローする場合も、密度を対数で尺度化する。
-  double upper = 1.0;
-  while (logDensity(upper) > logDensity(upper / 2)) {
-    upper *= 2;
-    if (upper > 65536) throw std::runtime_error("NeuralSkillの積分範囲が大きすぎます。");
-  }
-  double low = 0, high = upper;
-  for (int i = 0; i < 80; ++i) {
-    const double left = low + (high - low) / 3, right = high - (high - low) / 3;
-    if (logDensity(left) < logDensity(right)) low = left;
-    else high = right;
-  }
-  const double origin = (low + high) / 2, logScale = logDensity(origin);
-  const auto density = [&](double z) -> Moments {
-    const double value = std::exp(logDensity(z) - logScale), d = z - origin;
-    return {value, value * d, value * d * d};
-  };
-  low = -12;
-  high = std::max(12.0, upper + 12);
-  if (high > 65536) throw std::runtime_error("NeuralSkillの積分範囲が大きすぎます。");
-  for (int attempt = 0; attempt < 20; ++attempt) {
-    // 1刻みで初期分割し、曲線の中心と尺度を求めた位置でも区切る。
-    std::vector<double> cuts{low, high, origin};
-    const double transition = -center / width;
-    if (transition > low && transition < high) cuts.push_back(transition);
-    for (double z = low + 1; z < high; z += 1) cuts.push_back(z);
-    std::sort(cuts.begin(), cuts.end());
-    Moments moments{};
-    for (std::size_t i = 1; i < cuts.size(); ++i) {
-      if (cuts[i] == cuts[i - 1]) continue;
-      const auto part = adaptiveIntegral(density, cuts[i - 1], cuts[i]);
-      for (std::size_t j = 0; j < moments.size(); ++j) moments[j] += part[j];
-    }
-    const double logMass = std::log(moments[0]) + logScale - logSqrtTwoPi;
-    // 尤度の単調性と正規分布の裾から、除外した質量・モーメントの上界を求める。
-    const double margin = std::log(4 * (1 + origin * origin + low * low + high * high));
-    const double leftTail = logCdf(low, WinCurve::Probit) +
-      importance * logCdf(score(center + width * low, model), model.curve);
-    const double rightTail = logCdf(-high, WinCurve::Probit);
-    if (std::isfinite(logMass) && std::max(leftTail, rightTail) + margin < logMass + std::log(5e-13)) {
-      const double mean = moments[1] / moments[0];
-      const double variance = moments[2] / moments[0] - mean * mean;
-      if (!(variance > 0) || !std::isfinite(variance)) break;
-      return {logMass, sign * (origin + mean), variance};
-    }
-    low -= 4;
-    high += std::max(4.0, high / 4);
-    if (high > 65536) break;
-  }
+  Projection projection{};
+  const auto status = neural_detail::integrateNumerically(center, width, sign, model, importance, projection);
+  if (status == neural_detail::IntegralStatus::Success) return projection;
+  if (status == neural_detail::IntegralStatus::RangeTooLarge)
+    throw std::runtime_error("NeuralSkillの積分範囲が大きすぎます。");
+  if (status == neural_detail::IntegralStatus::NoConvergence)
+    throw std::runtime_error("NeuralSkillの数値積分が収束しません。");
   throw std::runtime_error("NeuralSkillの数値積分の精度を確保できません。");
 }
 
@@ -200,10 +93,9 @@ void observe(TrueSkillRating& a, TrueSkillRating& b, int sign, int condition,
   const double qa = a.sigma * a.sigma + tau * tau;
   const double qb = b.sigma * b.sigma + tau * tau;
   const double total = std::sqrt(qa + qb);
-  const auto [mass, mean, variance] = integrate(
-    location(a, b, condition, model), total / matchNoise, sign, model);
-  const TrueSkillRating nextA{a.mu + qa / total * mean, std::sqrt(qa * (qb + qa * variance) / (qa + qb))};
-  const TrueSkillRating nextB{b.mu - qb / total * mean, std::sqrt(qb * (qa + qb * variance) / (qa + qb))};
+  const auto projection = integrate(location(a, b, condition, model), total / matchNoise, sign, model);
+  auto nextA = a, nextB = b;
+  neural_detail::posterior(nextA, nextB, qa, qb, total, projection);
   validateRating(nextA);
   validateRating(nextB);
   a = nextA;
@@ -314,40 +206,58 @@ void updateNeuralSkill(TrueSkillRating& a, TrueSkillRating& b, int resultA,
 }
 
 NeuralSkillFit fitNeuralSkill(int numPlayers, const std::vector<Match>& matches,
-                            WinCurve curve, bool usesSide) {
+                            WinCurve curve, bool usesSide, TrainingDevice device) {
   if (numPlayers < 2 || matches.empty()) throw std::invalid_argument("NeuralSkillの学習データが空です。");
   for (const auto& match : matches) validateMatch(match, numPlayers, usesSide);
-  const auto loss = [&](const NeuralSkillModel& model) {
+  const auto fitUsing = [&](const auto& loss, bool useCuda) -> NeuralSkillFit {
+    NeuralSkillModel model{curve, usesSide, curve == WinCurve::Logistic ? 1.7 : 1.0, 0.0, 0.0};
+    double best = loss(model);
+    for (double step : {0.30, 0.15, 0.075, 0.0375, 0.01875}) {
+      for (int pass = 0; pass < 3; ++pass) {
+        const auto bestBeforePass = best;
+        const auto tryCoordinate = [&](double NeuralSkillModel::* field, double low, double high) {
+          const auto start = model;
+          for (double direction : {-1.0, 1.0}) {
+            auto trial = start;
+            trial.*field = std::clamp(trial.*field + direction * step, low, high);
+            if (trial.*field == start.*field) continue;
+            const double objective = loss(trial);
+            if (objective < best - 1e-10) {
+              best = objective;
+              model = trial;
+            }
+          }
+        };
+        tryCoordinate(&NeuralSkillModel::slope, 0.2, 4.0);
+        if (curve == WinCurve::Neural) tryCoordinate(&NeuralSkillModel::bend, 0.0, 0.95);
+        if (usesSide) tryCoordinate(&NeuralSkillModel::side, -3.0, 3.0);
+        if (best == bestBeforePass) break;
+      }
+    }
+    return {model, best, useCuda};
+  };
+#ifdef PROJECT10_HAS_CUDA
+  if (curve == WinCurve::Logistic && (device == TrainingDevice::Cuda ||
+      (device == TrainingDevice::Auto && matches.size() >= 20'000))) {
+    try {
+      neural_detail::CudaLogisticLoss cudaLoss(numPlayers, matches, device == TrainingDevice::Auto);
+      if (cudaLoss) {
+        return fitUsing([&](const NeuralSkillModel& model) { return cudaLoss.evaluate(model); }, true);
+      }
+    } catch (const std::runtime_error&) {
+      if (device == TrainingDevice::Cuda) throw;
+      // CPUで初期モデルから学習し直し、途中のCUDA評価値を使わない。
+    }
+  }
+#endif
+  if (device == TrainingDevice::Cuda)
+    throw std::runtime_error("NeuralSkillのCUDA学習を利用できません。");
+  return fitUsing([&](const NeuralSkillModel& model) {
     std::vector<TrueSkillRating> players(numPlayers);
     double total = 0.0;
     for (const auto& match : matches) total += replayMatch(players, match, model);
     return total / matches.size();
-  };
-  NeuralSkillModel model{curve, usesSide, curve == WinCurve::Logistic ? 1.7 : 1.0, 0.0, 0.0};
-  double best = loss(model);
-  for (double step : {0.30, 0.15, 0.075, 0.0375, 0.01875}) {
-    for (int pass = 0; pass < 3; ++pass) {
-      const auto bestBeforePass = best;
-      const auto tryCoordinate = [&](double NeuralSkillModel::* field, double low, double high) {
-        const auto start = model;
-        for (double direction : {-1.0, 1.0}) {
-          auto trial = start;
-          trial.*field = std::clamp(trial.*field + direction * step, low, high);
-          if (trial.*field == start.*field) continue;
-          const double objective = loss(trial);
-          if (objective < best - 1e-10) {
-            best = objective;
-            model = trial;
-          }
-        }
-      };
-      tryCoordinate(&NeuralSkillModel::slope, 0.2, 4.0);
-      if (curve == WinCurve::Neural) tryCoordinate(&NeuralSkillModel::bend, 0.0, 0.95);
-      if (usesSide) tryCoordinate(&NeuralSkillModel::side, -3.0, 3.0);
-      if (best == bestBeforePass) break;
-    }
-  }
-  return {model, best};
+  }, false);
 }
 
 double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlayers, int interval,

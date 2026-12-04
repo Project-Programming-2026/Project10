@@ -6,6 +6,7 @@ namespace project10::ratings {
 
 enum class WinCurve { Probit, Logistic, Neural };
 enum class UpdateScope { Pair, Linked };
+enum class TrainingDevice { Auto, Cpu, Cuda };
 
 struct NeuralSkillModel {
   WinCurve curve = WinCurve::Neural;
@@ -18,6 +19,7 @@ struct NeuralSkillModel {
 struct NeuralSkillFit {
   NeuralSkillModel model;
   double logLoss;
+  bool usedCuda = false;
 };
 
 double neuralSkillLink(double skillDifference, int condition, const NeuralSkillModel& model);
@@ -26,7 +28,7 @@ double predictNeuralSkill(const TrueSkillRating& a, const TrueSkillRating& b,
 void updateNeuralSkill(TrueSkillRating& a, TrueSkillRating& b, int resultA,
                        int condition, const NeuralSkillModel& model);
 NeuralSkillFit fitNeuralSkill(int numPlayers, const std::vector<Match>& matches,
-                            WinCurve curve, bool usesSide);
+                            WinCurve curve, bool usesSide, TrainingDevice device = TrainingDevice::Auto);
 double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlayers, int interval,
                                    const std::vector<Match>& matches, const NeuralSkillModel& model,
                                    UpdateScope scope = UpdateScope::Pair,
