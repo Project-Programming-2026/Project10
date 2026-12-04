@@ -137,7 +137,7 @@ void WholeHistoryEstimator::absorbOldBatches() {
     // 最も古いまとまりの対数尤度を、今の推定値（相手も今の値に固定）の周りで2次近似する：
     // ℓ(x) ≈ ℓ(x̂) + g (x − x̂) − h (x − x̂)² / 2。正規分布 N(m, 1/a) との積は
     // 精度 a + h、平均 (a m + h x̂ + g) / (a + h) の正規分布になる。今の推定値とRDは変わらない。
-    // 取り込んだ試合は相手ごとの記録から引く。対戦数が0になった記録も残すが、勾配・ヘッセ行列への寄与は0。
+    // 取り込んだ試合は相手ごとの記録から引き、対戦数が0になった記録は消す。
     for (std::size_t player = 0; player < games_.size(); player++) {
       auto& games = games_[player];
       const double rating = scaledRatings_[player];
@@ -149,9 +149,17 @@ void WholeHistoryEstimator::absorbOldBatches() {
         const double expected = expectedScore(rating - scaledRatings_[game.opponent]);
         gradient += game.score - expected;
         information += expected * (1.0 - expected);
-        Record& record = records_[player][recordIndex_[player].at(game.opponent)];
-        record.games--;
-        record.wins -= game.score;
+        auto& records = records_[player];
+        auto& index = recordIndex_[player];
+        const std::size_t position = index.at(game.opponent);
+        records[position].games--;
+        records[position].wins -= game.score;
+        if (records[position].games == 0) {  // 末尾の記録を空いた位置へ移して消す
+          records[position] = records.back();
+          index[records[position].opponent] = position;
+          records.pop_back();
+          index.erase(game.opponent);
+        }
       }
       if (count == 0) continue;
       const double precision = anchorPrecisions_[player] + information;

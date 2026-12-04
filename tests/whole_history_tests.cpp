@@ -368,6 +368,77 @@ void testAggregationMatchesPerGame() {
   }
 }
 
+// 固定ラグでも、取り込んだ試合を相手ごとの記録から引き、対戦数が0になった記録を消す。1試合ずつ持つ別の実装と、
+// まとまりごとの推定値・RDが一致することを確かめる。保持数2・1ラウンドずつの追加で、記録を消した相手と再び対戦する。
+void testWindowAggregationMatchesPerGame() {
+  constexpr int numPlayers = 6;
+  constexpr int kept = 2;
+  constexpr int sweeps = 2;
+  constexpr double priorRD = 210.0;
+  const auto abilities = generateLatentParameters(numPlayers, 0.0, 1.0, 111);
+  const auto matches = generateMatches(abilities, 12, 1, 1.0, 112, 113);
+  struct PerGame {
+    int opponent;
+    int score;
+    std::size_t batch;
+  };
+  std::vector<double> ratings(numPlayers, 0.0);
+  std::vector<double> means(numPlayers, 0.0);
+  std::vector<double> precisions(numPlayers, std::pow(scaleFactor / priorRD, 2));
+  std::vector<std::vector<PerGame>> games(numPlayers);
+  // 1人分の、保持している試合（onlyBatchを渡したらそのまとまりだけ）の勾配と情報量。
+  const auto sums = [&](int player, std::optional<std::size_t> onlyBatch) {
+    double gradient = 0.0;
+    double information = 0.0;
+    for (const PerGame& game : games[player]) {
+      if (onlyBatch && game.batch != *onlyBatch) continue;
+      const double expected = logistic(ratings[player] - ratings[game.opponent]);
+      gradient += game.score - expected;
+      information += expected * (1.0 - expected);
+    }
+    return std::pair{gradient, information};
+  };
+  WholeHistoryEstimator estimator(numPlayers, priorRD, kept);
+  const std::size_t perBatch = numPlayers / 2;
+  const std::size_t batches = matches.size() / perBatch;
+  for (std::size_t batch = 0; batch < batches; batch++) {
+    const auto first = matches.begin() + static_cast<std::ptrdiff_t>(batch * perBatch);
+    const std::vector<Match> added(first, first + static_cast<std::ptrdiff_t>(perBatch));
+    for (const Match& match : added) {
+      games[match.playerA].push_back({match.playerB, match.resultA, batch});
+      games[match.playerB].push_back({match.playerA, 1 - match.resultA, batch});
+    }
+    for (int sweep = 0; sweep < sweeps; sweep++) {
+      for (int player = 0; player < numPlayers; player++) {
+        const auto [gradient, information] = sums(player, std::nullopt);
+        ratings[player] += (gradient - (ratings[player] - means[player]) * precisions[player]) /
+                           (information + precisions[player]);
+      }
+    }
+    estimator.addMatches(added);
+    const auto estimates = estimator.refitWithSweeps(sweeps);
+    for (int player = 0; player < numPlayers; player++) {
+      const double rd = scaleFactor / std::sqrt(sums(player, std::nullopt).second + precisions[player]);
+      require(std::abs(estimates[player].rating - (1500.0 + scaleFactor * ratings[player])) < 1e-9 &&
+              std::abs(estimates[player].ratingDeviation - rd) < 1e-9,
+              "Window with aggregated records differs from the per-game calculation");
+    }
+    if (batch + 1 > static_cast<std::size_t>(kept)) {  // 保持数を超えた最も古いまとまりを取り込む
+      const std::size_t oldest = batch - kept;
+      for (int player = 0; player < numPlayers; player++) {
+        const auto [gradient, information] = sums(player, oldest);
+        const double precision = precisions[player] + information;
+        means[player] = (precisions[player] * means[player] + information * ratings[player] + gradient) / precision;
+        precisions[player] = precision;
+        auto& list = games[player];
+        list.erase(std::remove_if(list.begin(), list.end(), [oldest](const PerGame& game) {
+          return game.batch == oldest;
+        }), list.end());
+      }
+    }
+  }
+}
+
 void testInvalidInputs() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double infinity = std::numeric_limits<double>::infinity();
@@ -435,6 +506,7 @@ int main() {
     testWindowBeforeAbsorption();
     testWindowAbsorptionByHand();
     testAggregationMatchesPerGame();
+    testWindowAggregationMatchesPerGame();
     testInvalidInputs();
     std::cout << "Whole-history unit tests passed\n";
   } catch (const std::exception& error) {
