@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     const bool predict = (argc == 3 || propagate || weighted) && std::string_view(argv[1]) == "predict";
     if (!fit && !predict) {
       throw std::invalid_argument(
-        "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] [--device auto|cpu|cuda (logistic専用)] または "
+        "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] [--device auto|cpu|cuda (logistic/neural専用)] または "
         "predict <model.json> [--propagate|--weighted]");
     }
     bool usesSide = false;
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         if (option == "--side" && !usesSide) {
           usesSide = true;
         } else if (option == "--device" && !device && i + 1 < argc &&
-                   std::string_view(argv[2]) == "logistic") {
+                   (std::string_view(argv[2]) == "logistic" || std::string_view(argv[2]) == "neural")) {
           device = readTrainingDevice(argv[++i]);
         } else {
           throw std::invalid_argument("不正な学習オプションです: " + std::string(option));
@@ -213,12 +213,14 @@ int main(int argc, char** argv) {
       if (!file) throw std::runtime_error("NeuralSkillの一時ファイルを開けません。");
       if (ranknet && fit) {
         const auto result = project10::ratings::fitRankNet(config.numPlayers, matches,
-                                                           ranknet->usesSide);
+          ranknet->usesSide, device.value_or(TrainingDevice::Auto));
         logLoss = result.logLoss;
+        const auto* backend = result.usedCuda ? "cuda" : "cpu";
         const json saved{{"version", 1}, {"algorithm", "ranknet"}, {"training_run", runID},
                          {"curve", "neural"},
                          {"weights", result.model.weights}, {"uses_side", ranknet->usesSide},
-                         {"uses_trueskill", true}, {"training_log_loss", logLoss}};
+                         {"uses_trueskill", true}, {"training_log_loss", logLoss},
+                         {"training_backend", backend}};
         file << saved.dump(2) << '\n';
       } else if (ranknet) {
         logLoss = project10::ratings::writeRankNetPredictions(file, runID, config.numPlayers,
