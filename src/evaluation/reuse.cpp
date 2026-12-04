@@ -76,7 +76,8 @@ ReusePlan inspectReusableRun(int runID, const io::RunLock& lock, bool allMethods
       throw std::runtime_error("Glicko2予測と最終レートCSVの両方が必要です。");
     if (reference) io::readGlicko2RatingsCsv((run / "glicko2_rating.csv").string(), config.numPlayers);
   }
-  for (const auto& method : io::ratingMethods(allMethods || comparison, allMethods)) {
+  for (const auto& method : io::ratingMethods(allMethods || comparison, allMethods,
+                                              config.neuralSkillTrainingRun.has_value())) {
     const auto evaluation = io::loadEvaluationConfig(runID, method);
     const bool prediction = regularFile(run / evaluation.predictionsFile);
     const bool mse = regularFile(run / evaluation.mseFile);

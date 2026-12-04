@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "project10/ratings/advantage_elo.hpp"
 #include "project10/simulation/win_probability.hpp"
@@ -31,6 +33,8 @@ struct SimulationConfig {
   std::string scenario;
   double sideAdvantage = 0;
   std::uint64_t conditionSeed = 0;
+  bool skillMatching = false;
+  std::optional<int> neuralSkillTrainingRun;
 };
 
 struct EvaluationConfig {
@@ -106,7 +110,9 @@ SimulationConfig loadSimulationConfigFile(const std::filesystem::path& path);
 bool isFixedReferenceRun(int runID);
 // 作成元マーカーと、現在の設定・保存済み設定の意味上の一致を検査する。
 void validateRunSnapshot(int runID, bool allMethods = false, bool comparison = false, int referenceRun = -1);
-std::vector<std::string> ratingMethods(bool allMethods = false, bool ranked = true);
+std::vector<std::string> ratingMethods(bool allMethods = false, bool ranked = true,
+                                      bool includeNeuralSkill = false);
+std::string_view neuralSkillCurve(const std::string& algorithm);
 ratings::AdvantageEloParameters loadAdvantageParameters(int runID, const std::filesystem::path& root = "runs");
 void writeRatingSnapshot(int runID, const std::filesystem::path& directory);
 int comparisonReferenceRun(int runID);

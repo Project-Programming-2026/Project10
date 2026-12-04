@@ -278,7 +278,7 @@ Visual StudioのDebugビルドでは `.\build\vs\Debug\project10.exe` を実行�
 | `num_players` | 2以上の偶数。IDは0から人数−1まで。奇数人数は拒否 |
 | `matches_per_player` | 正のint範囲の整数。1人当たりの試合数＝ラウンド数 |
 | `rating_period_matches_per_player` | 正のint範囲の整数。1期間のラウンド数。最終期間の端数は許可 |
-| `matchmaking` | `uniform_random` のみ。後述するラウンド単位のシャッフル方式 |
+| `matchmaking` | `uniform_random`（ラウンドごとのシャッフル）または `glicko2_skill`（Glicko-2の推定レートによる対戦） |
 | `ability_distribution` | `type` は `normal`、有限な `mean` と正の有限な `std` |
 | `seeds` | 非負の64ビット整数。`ability` は潜在能力、`matching` はペア分け、`result` は勝敗に使用 |
 | `performance_std` | `probit_1d`で必須の正の有限値。各人のパフォーマンス標準偏差 |
@@ -287,7 +287,7 @@ Visual StudioのDebugビルドでは `.\build\vs\Debug\project10.exe` を実行�
 | `files` | 出力名は `players.csv`・`latent_parameters.csv`・`ground_truth.csv`・`matches.csv` に限定 |
 | その他の実験条件 | スナップショットへ保持。生成時は評価を実行せず、評価用プログラムが保存済みの評価間隔と手法別ファイル名を使用する |
 
-設定の欠落・不正JSON・同じオブジェクト内の重複キー・型や範囲の誤りは、エラーを表示して終了コード1で終了します。モデルに対応しない尺度の指定も拒否します。`matchmaking` は `uniform_random` 以外を拒否します。将来の全入出力を検証するJSON Schemaは未整備です。
+設定の欠落・不正JSON・同じオブジェクト内の重複キー・型や範囲の誤りは、エラーを表示して終了コード1で終了します。モデルに対応しない尺度の指定と未知のマッチング方式も拒否します。将来の全入出力を検証するJSON Schemaは未整備です。
 
 ロジスティックモデルの小規模な設定例は[configs/run_0010/config.json](configs/run_0010/config.json)です。`project10_run`でrun ID `10`を指定し、6手法なら`--all-methods`も付けます。既存runがある場合は未使用IDへ設定をコピーし、`run_id`も変更してください。既存プロビット設定の変更は不要です。[数式・尺度変換・S0/S1・処理フロー・独立検証](docs/win-models.md)に採用した実装判断を記載しています。
 
@@ -298,6 +298,8 @@ Visual StudioのDebugビルドでは `.\build\vs\Debug\project10.exe` を実行�
 これは第7回会議の「ランダムに選択」を、各人の対戦数が揃う形へ具体化した実装案です。無制約に毎試合2人を独立抽選する方式とは対戦履歴の分布が異なるため、正式な比較への採用はチームで最終確認してください。
 
 ペア分け用の `std::mt19937_64` は `seeds.matching`、勝敗用は `seeds.result` で実行開始時に一度だけ初期化します。各対戦のA側の真の勝率を共通APIの `winProbability()` で計算し、`std::bernoulli_distribution` から勝敗を生成します。プロビットでは従来の計算関数を呼びます。`ground_truth.csv` の再読み込みは行いません。能力は `seeds.ability` で別に生成し、勝敗や能力の乱数消費がペア分けを変えないようにします。
+
+`glicko2_skill` では、期間終了時の Glicko-2 の推定レートを使って、次の期間にレートの近い相手を選びます。同じ期間内にまだ対戦していない相手を優先します。総対戦数は更新期間の倍数にしてください。この設定で生成した `matches.csv` を、一括実行で全手法に渡します。スキルマッチには新しい run ID を使います。
 
 ### 出力と上書き確認
 
@@ -430,6 +432,8 @@ run ID、続いて `Elo`・`Glicko`・`Glicko2`・`TrueSkill`・`AdvantageElo`�
 run IDを入力すると、生成1回 → Elo・Glicko・Glicko-2・TrueSkillの予測と各MSE → 比較グラフを順に実行します。`--png` を省略するとSVGのみです。gnuplotがPATHにない場合は `--gnuplot /path/to/gnuplot` で指定します。生成・各予測・MSE・`graphs/mse.svg`（必要なら `mse.png`）は同じ `runs/run_XXXX/` に保存します。既存CLIの個別実行も引き続き利用できます。
 
 `--jobs 2` を付けると、同じrunで最大2手法の予測CSVを並列に生成します。既定は `--jobs 1` です。`--all-methods` や `--reuse-existing` と併用でき、再利用時は予測CSVが未生成の手法だけを起動します。各手法は専用の一時領域で動き、親プロセスが順に成果物を保存・評価します。
+
+評価用の設定に `neuralskill_training_run` を指定すると、別のrunの履歴で学習した NeuralSkill（プロビット・ロジスティック）と RankNet も評価します。`--all-methods` と併用すると9手法になります。学習用runの準備と実行方法は [NeuralSkill の一括実行](docs/neuralskill.md#project10_run-から学習と評価を行う) を参照してください。
 
 4手法の `files.predictions`・`files.mse` には設定例と同じ規定名が必要です。現Glicko-2実装に合わせ、一括実行は `rating_period_matches_per_player=10`、`evaluation_interval_matches_per_player=10`、`matches_per_player` は10の倍数に限定します。条件が合わない場合は生成前に停止し、黙って補正しません。手法固有の数式・定数・更新順は変更していません。
 
