@@ -31,6 +31,7 @@ add_library(project10_core
   src/io/csv.cpp
   src/io/process.cpp
   src/io/rating_cli.cpp
+  src/io/sha256.cpp
   src/simulation/players.cpp
   src/simulation/latent_parameters.cpp
   src/simulation/probit.cpp
@@ -104,6 +105,8 @@ else()
 endif()
 
 include(CTest)
+include(cmake/IntegratedRating.cmake)
+
 if(BUILD_TESTING)
   find_program(PROJECT10_GNUPLOT NAMES gnuplot gnuplot-nox)
   add_executable(win_model_tests tests/win_model_tests.cpp)
