@@ -112,8 +112,15 @@ bool generate(
         }
 
         // selectHybridPairs が履歴の確認と今回のペア登録を行う。
+        // 先手効果は毎ラウンドの最新推定値を参照する。
+        // 先後はまだ確定していないため、マッチング側が両条件で平均する。
+        const auto side = model.side();
+        const simulation::MatchingContext matchingContext{
+            ratingConfig.slope, ratingConfig.mode, side.mean, side.variance
+        };
         const auto pairs = simulation::selectHybridPairs(
-            model.players(), explorationProbability, matchingRng, history);
+            model.players(), explorationProbability, matchingRng, history,
+            matchingContext);
         if (pairs.size() != matchesPerRound) {
             throw std::logic_error("対戦ペア数が不正です");
         }
