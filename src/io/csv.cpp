@@ -1,5 +1,6 @@
 #include "project10/io/csv.hpp"
 #include "project10/io/run_lock.hpp"
+#include "project10/ratings/integrated.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -368,6 +369,27 @@ void readConditionsCsv(const std::string& path, std::vector<Match>& matches) {
     matches[id].condition = side(fields[1]); seen[id] = true; ++count;
   });
   if (count != matches.size()) throw std::runtime_error("条件CSVに欠落があります。");
+}
+
+std::vector<ratings::Marginal> readPlayerMarginalsCsv(const std::string& path, int runID, int matchesPerPlayer) {
+  std::map<int, ratings::Marginal> found;
+  readCsv(path, "run_id,matches_per_player,player_id,mean,variance", 5, [&](const auto& fields) {
+    if (integer(fields[0]) != runID) throw std::invalid_argument("run IDが一致しません。");
+    const auto id = integer(fields[2]);
+    const double mean = finiteValue(fields[3]);
+    const double variance = finiteValue(fields[4]);
+    if (variance <= 0.0) throw std::invalid_argument("分散は正の値で指定してください。");
+    if (integer(fields[1]) != matchesPerPlayer) return;
+    if (!found.emplace(id, ratings::Marginal{mean, variance}).second)
+      throw std::invalid_argument("同じ時点に同じ選手IDが重複しています。");
+  });
+  if (found.size() < 2) throw std::runtime_error("指定した時点の選手が2人以上ありません: " + path);
+  if (found.rbegin()->first != static_cast<int>(found.size()) - 1)
+    throw std::runtime_error("指定した時点の選手IDに欠落があります: " + path);
+  std::vector<ratings::Marginal> marginals;
+  marginals.reserve(found.size());
+  for (const auto& entry : found) marginals.push_back(entry.second);
+  return marginals;
 }
 
 void readConditionalPredictionsCsv(const std::string& path,

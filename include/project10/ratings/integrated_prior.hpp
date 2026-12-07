@@ -24,6 +24,10 @@ double estimateInitialVariance(
     const std::vector<Marginal>& trainingMarginals,
     double alpha);
 
+// 上式のT（母平均0の二次モーメント）を返す。出力の記録用。
+// データが空、非有限値を含む、分散が負の場合はstd::invalid_argumentを送出する。
+double referenceSecondMoment(const std::vector<Marginal>& trainingMarginals);
+
 // 1つのalphaで開発用runを再生したときの、試合前Log Lossの平均。
 struct AlphaCandidate {
   double alpha;
