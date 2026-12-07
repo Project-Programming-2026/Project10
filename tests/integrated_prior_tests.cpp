@@ -46,11 +46,27 @@ void initialVariance() {
   rejects([&] { estimateInitialVariance(sample, 0.3); });
   rejects([&] { estimateInitialVariance(sample, nan); });
 }
+
+void alphaSelection() {
+  require(chooseAlpha({{0.5, 0.71}, {0.0, 0.70}, {0.25, 0.69}}) == 0.25, "Log Lossが最小のalphaを選びません");
+  require(chooseAlpha({{0.25, 0.69}, {0.5, 0.70}, {0.0, 0.69}}) == 0.0, "同値で小さいalphaを選びません");
+  require(chooseAlpha({{0.5, 0.6}, {0.25, 0.6}, {0.0, 0.7}}) == 0.25, "同値で小さいalphaを選びません");
+  require(chooseAlpha({{0.0, 0.0}, {0.25, 0.1}, {0.5, 0.2}}) == 0.0, "Log Loss 0を受け付けません");
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  rejects([] { chooseAlpha({{0.0, 0.7}, {0.25, 0.6}}); });
+  rejects([] { chooseAlpha({{0.0, 0.7}, {0.25, 0.6}, {0.25, 0.5}}); });
+  rejects([] { chooseAlpha({{0.0, 0.7}, {0.25, 0.6}, {0.5, 0.5}, {0.5, 0.4}}); });
+  rejects([] { chooseAlpha({{0.0, 0.7}, {0.25, 0.6}, {0.3, 0.5}}); });
+  rejects([&] { chooseAlpha({{0.0, 0.7}, {0.25, nan}, {0.5, 0.5}}); });
+  rejects([] { chooseAlpha({{0.0, 0.7}, {0.25, -0.1}, {0.5, 0.5}}); });
+}
 }  // namespace
 
 int main() {
   try {
     initialVariance();
+    alphaSelection();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
