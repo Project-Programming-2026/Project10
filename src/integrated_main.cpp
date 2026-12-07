@@ -84,11 +84,12 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
     : "run_id,matches_per_player,player_a,player_b,z,predicted_p_a_wins");
   auto online = csv(dir / "online.csv", "run_id,match_id,player_a,player_b,z,p_a,log_p_a,log_p_b");
   auto side = csv(dir / "side.csv", "run_id,matches_seen,mean,variance");
+  auto marginals = csv(dir / "marginals.csv", "run_id,matches_per_player,player_id,mean,variance");
 
   IntegratedRating rating(run.numPlayers, config);
   std::vector<bool> played(run.numPlayers);
   const auto roundSize = static_cast<std::uint64_t>(run.numPlayers / 2);
-  std::uint64_t predictionRows = 0, sideRows = 0;
+  std::uint64_t predictionRows = 0, sideRows = 0, marginalRows = 0;
   for (const auto& m : matches) {
     const auto seen = m.matchID + 1;
     try {
@@ -112,6 +113,14 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
         throw std::domain_error("先手効果の平均または分散が不正です。");
       side << runID << ',' << seen << ',' << h.mean << ',' << h.variance << '\n';
       ++sideRows;
+      // 別の集団の初期分散を決める参照分布として、この時点の全選手の推定周辺分布を残す。
+      for (int id = 0; id < run.numPlayers; ++id) {
+        const auto x = rating.player(id);
+        if (!std::isfinite(x.mean) || !std::isfinite(x.variance) || x.variance <= 0.0)
+          throw std::domain_error("選手の平均または分散が不正です。");
+        marginals << runID << ',' << rounds << ',' << id << ',' << x.mean << ',' << x.variance << '\n';
+        ++marginalRows;
+      }
       for (int a = 0; a < run.numPlayers; ++a) {
         for (int b = a + 1; b < run.numPlayers; ++b) {
           for (int z : {hidden ? 0 : 1, -1}) {
@@ -131,7 +140,9 @@ json replay(const fs::path& dir, int runID, const io::RatingConfig& run,
   predictions.close();
   online.close();
   side.close();
-  return {{"predictions.csv", predictionRows}, {"online.csv", matches.size()}, {"side.csv", sideRows}};
+  marginals.close();
+  return {{"predictions.csv", predictionRows}, {"online.csv", matches.size()}, {"side.csv", sideRows},
+          {"marginals.csv", marginalRows}};
 }
 
 // ロック中のrun入力と、ロック下へコピーした学習モデルのハッシュを記録する。
