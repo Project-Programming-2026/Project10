@@ -41,6 +41,7 @@ printf '31\n' | "$bin/project10_integrated" predict adaptive runs/run_0030/neura
 | `predictions.csv` | 評価時点ごとの全ペア。Hidden は既存5列、先後ありは `z` 付き6列。 |
 | `online.csv` | `run_id,match_id,player_a,player_b,z,p_a,log_p_a,log_p_b`。Hidden の `z` は0。 |
 | `side.csv` | `run_id,matches_seen,mean,variance`。累積試合数と先手効果。 |
+| `marginals.csv` | `run_id,matches_per_player,player_id,mean,variance`。評価時点ごとの全選手の推定平均と分散。 |
 | `manifest.json` | ビルド時の Git SHA と作業差分の有無、入力 SHA-256、学習元、引数、先手モード、所要秒数と行数。 |
 
 成功時に run ロック下の一時ディレクトリから公開します。採点用ディレクトリで既存の `project10_evaluate --name ans-mse --input Adaptive 31 <predictions.csvの絶対パス>` を実行すると条件付き MSE が出ます。`--ranking` で順位距離を求める場合は別の出力名を使います。
