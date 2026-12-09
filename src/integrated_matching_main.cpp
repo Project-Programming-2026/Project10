@@ -14,8 +14,10 @@
 #include <string>
 #include <vector>
 
+using namespace std;
+
 namespace {
-namespace fs = std::filesystem;
+namespace fs = filesystem;
 namespace io = project10::io;
 namespace rating = project10::ratings;
 namespace simulation = project10::simulation;
@@ -23,21 +25,21 @@ namespace simulation = project10::simulation;
 constexpr double kDefaultExplorationProbability = 0.10;
 
 int parseRunID(const char* argument) {
-    const std::string text(argument);
-    std::size_t end = 0;
-    const int value = std::stoi(text, &end);
+    const string text(argument);
+    size_t end = 0;
+    const int value = stoi(text, &end);
     if (end != text.size() || value < 0) {
-        throw std::invalid_argument("runID は0以上の整数で指定してください");
+        throw invalid_argument("runID は0以上の整数で指定してください");
     }
     return value;
 }
 
 double parseProbability(const char* argument) {
-    const std::string text(argument);
-    std::size_t end = 0;
-    const double value = std::stod(text, &end);
-    if (end != text.size() || !std::isfinite(value) || value < 0.0 || value > 1.0) {
-        throw std::invalid_argument("探索確率は0以上1以下で指定してください");
+    const string text(argument);
+    size_t end = 0;
+    const double value = stod(text, &end);
+    if (end != text.size() || !isfinite(value) || value < 0.0 || value > 1.0) {
+        throw invalid_argument("探索確率は0以上1以下で指定してください");
     }
     return value;
 }
@@ -53,11 +55,11 @@ bool generate(
 
     if (config.numPlayers < 2 || config.numPlayers % 2 != 0 ||
         config.matchesPerPlayer <= 0 || config.ratingPeriodMatchesPerPlayer <= 0) {
-        throw std::invalid_argument("プレイヤー数・試合数・履歴リセット間隔が不正です");
+        throw invalid_argument("プレイヤー数・試合数・履歴リセット間隔が不正です");
     }
-    if (!std::isfinite(config.sideAdvantage) || config.sideAdvantage < 0.0 ||
+    if (!isfinite(config.sideAdvantage) || config.sideAdvantage < 0.0 ||
         (!config.conditional && config.sideAdvantage != 0.0)) {
-        throw std::invalid_argument("先手有利の設定が不正です");
+        throw invalid_argument("先手有利の設定が不正です");
     }
 
     // 出力先は対象runのディレクトリ直下に固定する。
@@ -67,19 +69,19 @@ bool generate(
     // 上書きの可能性がある場合は、計算を始める前に確認する。
     // 条件なしの実験では conditions.csv を出力しないため、確認対象から外す。
     if (fs::exists(matchesPath) || (config.conditional && fs::exists(conditionsPath))) {
-        std::cout << "出力先に既存のファイルが存在します。\n"
+        cout << "出力先に既存のファイルが存在します。\n"
                   << "上書きすると、既存の予測結果や評価結果との整合性が失われる可能性があります。\n"
-                  << "上書きしますか？ [y/N]：" << std::flush;
+                  << "上書きしますか？ [y/N]：" << flush;
 
-        std::string answer;
-        if (!std::getline(std::cin, answer) || answer != "y") {
-            std::cout << "作業を中止しました。既存のファイルは変更していません。\n";
+        string answer;
+        if (!getline(cin, answer) || answer != "y") {
+            cout << "作業を中止しました。既存のファイルは変更していません。\n";
             return false;
         }
     }
 
     io::validatePlayersCsv((runDir / config.playersFile).string(), config.numPlayers);
-    const std::vector<double> parameters = io::readLatentParametersCsv(
+    const vector<double> parameters = io::readLatentParametersCsv(
         (runDir / config.latentParametersFile).string(), config.numPlayers);
     // 試合生成側と同じ勝率モデルの入力検証を初めに行う。
     simulation::winProbability(0.0, 0.0, config.winModel,
@@ -95,15 +97,15 @@ bool generate(
     }
     rating::IntegratedRating model(config.numPlayers, ratingConfig);
 
-    std::mt19937_64 matchingRng(config.matchingSeed);
-    std::mt19937_64 resultRng(config.resultSeed);
-    std::mt19937_64 conditionRng(config.conditionSeed);
-    std::bernoulli_distribution firstSide(0.5);
+    mt19937_64 matchingRng(config.matchingSeed);
+    mt19937_64 resultRng(config.resultSeed);
+    mt19937_64 conditionRng(config.conditionSeed);
+    bernoulli_distribution firstSide(0.5);
     simulation::PairHistory history;
 
-    std::vector<Match> matches;
-    const auto matchesPerRound = static_cast<std::size_t>(config.numPlayers / 2);
-    matches.reserve(matchesPerRound * static_cast<std::size_t>(config.matchesPerPlayer));
+    vector<Match> matches;
+    const auto matchesPerRound = static_cast<size_t>(config.numPlayers / 2);
+    matches.reserve(matchesPerRound * static_cast<size_t>(config.matchesPerPlayer));
 
     for (int round = 0; round < config.matchesPerPlayer; ++round) {
         // レート更新とは無関係に、履歴だけを指定ラウンド数ごとに消去する。
@@ -122,7 +124,7 @@ bool generate(
             model.players(), explorationProbability, matchingRng, history,
             matchingContext);
         if (pairs.size() != matchesPerRound) {
-            throw std::logic_error("対戦ペア数が不正です");
+            throw logic_error("対戦ペア数が不正です");
         }
 
         for (const auto& [a, b] : pairs) {
@@ -131,10 +133,10 @@ bool generate(
                 ? (firstSide(conditionRng) ? 1 : -1)
                 : 1;
             const double p = simulation::winProbability(
-                parameters.at(static_cast<std::size_t>(a)),
-                parameters.at(static_cast<std::size_t>(b)),
+                parameters.at(static_cast<size_t>(a)),
+                parameters.at(static_cast<size_t>(b)),
                 config.winModel, config.sideAdvantage, condition);
-            std::bernoulli_distribution outcome(p);
+            bernoulli_distribution outcome(p);
             const int resultA = outcome(resultRng) ? 1 : 0;
 
             // レート更新は1試合ごと。期間の概念を適用しない。
@@ -145,7 +147,7 @@ bool generate(
 
             // CSVのperiod_idだけは既存の実験データ形式と揃える。
             matches.push_back({
-                static_cast<std::uint64_t>(matches.size()),
+                static_cast<uint64_t>(matches.size()),
                 round / config.ratingPeriodMatchesPerPlayer,
                 a, b, resultA, condition
             });
@@ -158,11 +160,11 @@ bool generate(
         io::writeConditions(matches, conditionsPath.string());
     }
 
-    std::cout << "生成完了: " << matches.size() << "試合 / "
+    cout << "生成完了: " << matches.size() << "試合 / "
               << config.matchesPerPlayer << "ラウンド\n"
               << "対戦表: " << matchesPath.string() << '\n';
     if (config.conditional) {
-        std::cout << "先後情報: " << conditionsPath.string() << '\n';
+        cout << "先後情報: " << conditionsPath.string() << '\n';
     }
     return true;
 }
@@ -170,7 +172,7 @@ bool generate(
 
 int main(int argc, char* argv[]) {
     if (argc < 2 || argc > 3) {
-        std::cerr << "使用方法: project10_integrated_matching_cli <runID> "
+        cerr << "使用方法: project10_integrated_matching_cli <runID> "
                      "[explorationProbability=0.10]\n";
         return 1;
     }
@@ -179,8 +181,8 @@ int main(int argc, char* argv[]) {
         const double p = argc >= 3 ? parseProbability(argv[2])
                                    : kDefaultExplorationProbability;
         return generate(runID, p) ? 0 : 1;
-    } catch (const std::exception& e) {
-        std::cerr << "統合マッチング生成エラー: " << e.what() << '\n';
+    } catch (const exception& e) {
+        cerr << "統合マッチング生成エラー: " << e.what() << '\n';
         return 1;
     }
 }

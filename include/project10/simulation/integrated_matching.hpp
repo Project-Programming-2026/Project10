@@ -10,11 +10,13 @@
 
 namespace project10::simulation {
 
+using namespace std;
+
 // 1ラウンド分の対戦ペア。各ペアは (小さいID, 大きいID) で格納する。
-using Pairing = std::vector<std::pair<int, int>>;
+using Pairing = vector<pair<int, int>>;
 
 // 再戦回避用の履歴。探索（完全ランダム）で成立した試合も記録する。
-using PairHistory = std::set<std::pair<int, int>>;
+using PairHistory = set<pair<int, int>>;
 
 // 期待分散減少量 U の計算に必要なレーティング状態。
 // slope は正規化実力に対するプロビットの傾き。
@@ -41,11 +43,11 @@ struct MatchingContext {
 // ・戻り値と履歴の各ペアはID昇順。各選手はちょうど1回参加する。
 // ・履歴の生成と、rating_period_matches_per_player ごとの消去は呼び出し側で行う。
 // ・不正な入力（奇数人数、重複ID、非有限の値、確率や分散の範囲外など）は
-//   std::invalid_argument を送出する。
+//   invalid_argument を送出する。
 Pairing selectHybridPairs(
-    const std::vector<Player>& players,
+    const vector<Player>& players,
     double explorationProbability,
-    std::mt19937_64& matchingRng,
+    mt19937_64& matchingRng,
     PairHistory& history,
     const MatchingContext& context
 );
