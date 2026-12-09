@@ -59,11 +59,12 @@ int main(int argc, char** argv) {
     const bool fit = argc >= 3 && std::string_view(argv[1]) == "fit";
     const bool propagate = argc == 4 && std::string_view(argv[3]) == "--propagate";
     const bool weighted = argc == 4 && std::string_view(argv[3]) == "--weighted";
-    const bool predict = (argc == 3 || propagate || weighted) && std::string_view(argv[1]) == "predict";
+    const bool logForecasts = argc == 4 && std::string_view(argv[3]) == "--online";
+    const bool predict = (argc == 3 || propagate || weighted || logForecasts) && std::string_view(argv[1]) == "predict";
     if (!fit && !predict) {
       throw std::invalid_argument(
         "使い方: project10_neuralskill fit <probit|logistic|neural> [--side] [--device auto|cpu|cuda (logistic/neural専用)] または "
-        "predict <model.json> [--propagate|--weighted]");
+        "predict <model.json> [--propagate|--weighted|--online]");
     }
     bool usesSide = false;
     std::optional<TrainingDevice> device;
@@ -154,10 +155,19 @@ int main(int argc, char** argv) {
     const auto scope = propagate || weighted ? UpdateScope::Linked : UpdateScope::Pair;
 
     const auto temporary = lockPath / filename;
+    const auto onlinePath = run / ("neuralskill_" + name + "_online.csv");
+    const auto temporaryOnline = lockPath / onlinePath.filename();
+    bool publishedOnline = false;
     double logLoss;
     try {
       std::ofstream file(temporary);
       if (!file) throw std::runtime_error("NeuralSkillの一時ファイルを開けません。");
+      std::ofstream online;
+      if (logForecasts) {
+        online.open(temporaryOnline);
+        if (!online) throw std::runtime_error("試合前予測ログの一時ファイルを開けません。");
+      }
+      auto* log = logForecasts ? &online : nullptr;
       if (ranknet && fit) {
         const auto result = project10::ratings::fitRankNet(config.numPlayers, matches,
           ranknet->usesSide, device.value_or(TrainingDevice::Auto));
@@ -171,7 +181,7 @@ int main(int argc, char** argv) {
         file << saved.dump(2) << '\n';
       } else if (ranknet) {
         logLoss = project10::ratings::writeRankNetPredictions(file, runID, config.numPlayers,
-                                                              config.interval, matches, *ranknet);
+                                                              config.interval, matches, *ranknet, log);
       } else if (fit) {
         const auto result = project10::ratings::fitNeuralSkill(config.numPlayers, matches,
           model.curve, model.usesSide, device.value_or(TrainingDevice::Auto));
@@ -184,18 +194,27 @@ int main(int argc, char** argv) {
         file << saved.dump(2) << '\n';
       } else {
         logLoss = project10::ratings::writeNeuralSkillPredictions(file, runID, config.numPlayers,
-                                                                 config.interval, matches, model, scope, weights);
+                                                                 config.interval, matches, model, scope, weights, log);
       }
       file.close();
       if (!file) throw std::runtime_error("NeuralSkillの出力を書き込めません。");
+      if (logForecasts) {
+        online.close();
+        if (!online) throw std::runtime_error("試合前予測ログを保存できません。");
+        fs::create_hard_link(temporaryOnline, onlinePath);
+        publishedOnline = true;
+      }
       fs::create_hard_link(temporary, output);
     } catch (...) {
       std::error_code ignored;
       fs::remove(temporary, ignored);
+      if (logForecasts) fs::remove(temporaryOnline, ignored);
+      if (publishedOnline) fs::remove(onlinePath, ignored);
       throw;
     }
     std::error_code error;
     fs::remove(temporary, error);
+    if (!error && logForecasts) fs::remove(temporaryOnline, error);
     if (error) std::cerr << "一時ファイルを削除できません: " << temporary.string() << '\n';
     std::cout << "log_loss=" << std::setprecision(17) << logLoss << '\n';
   } catch (const std::exception& error) {

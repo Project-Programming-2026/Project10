@@ -29,8 +29,8 @@ RankingEvaluator::RankingEvaluator(int runID, int matchesPerPlayer, int interval
     if (!std::isfinite(diff)) throw std::invalid_argument("潜在能力の差が有限値の範囲を超えています。");
     kahanAdd(totalWeight_, weightCorr, diff);
   }
-  if (!std::isfinite(totalWeight_) || totalWeight_ <= 0.0)
-    throw std::invalid_argument("潜在能力が全員同一のため、正規化重み付きKendall距離を計算できません。");
+  if (!std::isfinite(totalWeight_))
+    throw std::invalid_argument("潜在能力差の合計が有限値の範囲を超えています。");
   pairCount_ = n * (n - 1) / 2;
   const auto cps = static_cast<std::size_t>(matchesPerPlayer / interval);
   pairProbabilities_.assign(cps, std::vector<double>(pairCount_, 0.0));
@@ -93,7 +93,9 @@ std::vector<RankingResult> RankingEvaluator::finish() const {
       kahanAdd(kendall, kendallCorr, indicator);
       if (indicator > 0.0) kahanAdd(weighted, weightedCorr, std::abs(dTheta) * indicator);
     }
-    results.push_back({static_cast<int>((t + 1) * interval_), kendall, weighted, std::clamp(weighted / totalWeight_, 0.0, 1.0)});
+    std::optional<double> normalized;
+    if (totalWeight_ > 0.0) normalized = std::clamp(weighted / totalWeight_, 0.0, 1.0);
+    results.push_back({static_cast<int>((t + 1) * interval_), kendall, weighted, normalized});
   }
   return results;
 }

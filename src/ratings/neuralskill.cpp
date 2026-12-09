@@ -1,4 +1,5 @@
 #include "project10/ratings/neuralskillv2.hpp"
+#include "project10/io/csv.hpp"
 #include "neuralskill_integration.hpp"
 #include "ranknet_training.hpp"
 #ifdef PROJECT10_HAS_CUDA
@@ -263,7 +264,7 @@ NeuralSkillFit fitNeuralSkill(int numPlayers, const std::vector<Match>& matches,
 
 double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlayers, int interval,
                                    const std::vector<Match>& matches, const NeuralSkillModel& model,
-                                   UpdateScope scope, const std::vector<double>& weights) {
+                                   UpdateScope scope, const std::vector<double>& weights, std::ostream* online) {
   validateModel(model);
   if (runID < 0 || numPlayers < 2 || numPlayers % 2 != 0 || interval <= 0 || matches.empty()) {
     throw std::invalid_argument("NeuralSkillの予測設定が不正です。");
@@ -283,9 +284,24 @@ double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlaye
          << std::setprecision(std::numeric_limits<double>::max_digits10);
   std::uint64_t processed = 0;
   double loss = 0.0;
+  if (online) io::writeFixtureForecastHeader(*online);
   for (const auto& match : matches) {
     validateMatch(match, numPlayers, model.usesSide);
-    if (linked) {
+    if (online) {
+      const auto before = [&](int sign) {
+        return linked ? linked->forecast(match.playerA, match.playerB, sign, match.condition, model)
+          : forecast(players[match.playerA], players[match.playerB], sign, match.condition, model);
+      };
+      const double rawA = before(1), rawB = before(-1);
+      if (!std::isfinite(rawA) || !std::isfinite(rawB))
+        throw std::runtime_error("NeuralSkillの試合前対数確率が非有限です。");
+      const double logA = std::min(0.0, rawA), logB = std::min(0.0, rawB);
+      io::writeFixtureForecast(*online, runID, match, model.usesSide ? match.condition : 0,
+        {std::exp(logA), logA, logB});
+      loss -= match.resultA ? logA : logB;
+      if (linked) linked->update(match, model, weights.empty() ? 1.0 : weights[processed]);
+      else observe(players[match.playerA], players[match.playerB], match.resultA ? 1 : -1, match.condition, model);
+    } else if (linked) {
       loss -= linked->forecast(match.playerA, match.playerB, match.resultA == 1 ? 1 : -1,
                                match.condition, model);
       linked->update(match, model, weights.empty() ? 1.0 : weights[processed]);
@@ -312,7 +328,7 @@ double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlaye
       }
     }
   }
-  if (!output) throw std::runtime_error("NeuralSkillの予測CSVを書き込めません。");
+  if (!output || (online && !*online)) throw std::runtime_error("NeuralSkillの予測CSVを書き込めません。");
   return loss / matches.size();
 }
 
@@ -419,7 +435,7 @@ RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches, bool us
 }
 
 double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, int interval,
-                              const std::vector<Match>& matches, const RankNetModel& model) {
+                              const std::vector<Match>& matches, const RankNetModel& model, std::ostream* online) {
   if (runID < 0 || numPlayers < 2 || numPlayers % 2 != 0 || interval <= 0 || matches.empty() ||
       !std::all_of(model.weights.begin(), model.weights.end(), [](double value) { return std::isfinite(value); })) {
     throw std::invalid_argument("RankNetの予測設定が不正です。");
@@ -432,6 +448,7 @@ double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, 
          << std::setprecision(std::numeric_limits<double>::max_digits10);
   const double side = model.usesSide ? model.weights[ranknet::sideIndex] : 0.0;
   double sum = 0.0;
+  if (online) io::writeFixtureForecastHeader(*online);
   std::uint64_t processed = 0;
   for (const auto& match : matches) {
     ranknet::validate(match, numPlayers, model.usesSide);
@@ -439,7 +456,13 @@ double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, 
     auto& b = players[match.playerB];
     const double logit = ranknet::score(a.features(), model.weights.data()) -
       ranknet::score(b.features(), model.weights.data()) + match.condition * side;
-    sum += ranknet::loss(logit, match.resultA);
+    const auto loss = ranknet::loss(logit, match.resultA);
+    if (online) {
+      const auto other = ranknet::loss(logit, 1 - match.resultA);
+      io::writeFixtureForecast(*online, runID, match, model.usesSide ? match.condition : 0,
+        {ranknet::prob(logit), match.resultA ? -loss : -other, match.resultA ? -other : -loss});
+    }
+    sum += loss;
     ranknet::observe(a, b, match.resultA);
     if (++processed % checkpoint != 0) continue;
     const auto expected = static_cast<int>(processed / (numPlayers / 2));
@@ -460,7 +483,7 @@ double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, 
       }
     }
   }
-  if (!output) throw std::runtime_error("RankNetの予測CSVを書き込めません。");
+  if (!output || (online && !*online)) throw std::runtime_error("RankNetの予測CSVを書き込めません。");
   return sum / matches.size();
 }
 

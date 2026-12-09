@@ -1,5 +1,6 @@
 #include "project10/io/csv.hpp"
 #include "project10/evaluation/run.hpp"
+#include "project10/evaluation/experiment.hpp"
 #include "project10/simulation/probit.hpp"
 
 #include <cmath>
@@ -135,6 +136,26 @@ int main(int argc, char** argv) {
     write(saved / "ground_truth_negative.csv", "player_a,player_b,p_a_wins\n0,1,.25\n");
     write(saved / "elo.csv", "run_id,matches_per_player,player_a,player_b,predicted_p_a_wins\n0,1,0,1,.5\n");
     write(saved / "advantage_elo.csv", header + "0,1,0,1,1,.75\n0,1,0,1,-1,.25\n");
+    writeLatentParameters({0, 0}, (saved / "latent_parameters.csv").string());
+    const ev::ExperimentEvaluator evaluator(saved, 0, 2, 1, 1);
+    const auto conditional = evaluator.score(saved / "advantage_elo.csv", true);
+    near(conditional.conditionalMse[0].mse, 0);
+    near(conditional.meanMse[0].mse, 0);
+    near(evaluator.hiddenMseFloor(), .0625);
+    const auto blind = evaluator.score(saved / "elo.csv", false);
+    near(blind.conditionalMse[0].mse, blind.meanMse[0].mse + evaluator.hiddenMseFloor());
+    require(!blind.ranking[0].normalizedWeightedKendallDistance, "T8の分母0は欠測です");
+    const auto missing = saved / "missing-ranking.csv";
+    fs::remove(missing);
+    io::writeRankingCsv(missing.string(), 0, blind.ranking);
+    require(!io::readRankingCsv(missing.string(), 0, 1, 1, 2)[0].normalizedWeightedKendallDistance,
+            "順位CSVは欠測を保持します");
+    const auto scores = ev::summarizePairedMetrics({{5, 5}, {4, 4}, {1, 1}, {2, 2}, {3, 3}},
+                                                  {{1, 3}, {2, 3}, {3, 3}, {4, 3}, {5, 3}});
+    near(scores.mean, 0);
+    near(scores.sampleStddev.value(), std::sqrt(2.5));
+    require(scores.improvements == 2 && scores.differences.front().seed == 1 &&
+            std::abs(scores.reference95.value().upper - 1.9632431615) < 1e-8, "5集団の対応差とt区間");
     const auto original = fs::current_path();
     fs::current_path(work);
     near(ev::calculateRunMse(0, "Elo")[0].mse, .0625);

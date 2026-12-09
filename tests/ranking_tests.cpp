@@ -33,7 +33,7 @@ void near(double actual, double expected) {
     throw std::runtime_error("値不一致 actual=" + std::to_string(actual) + " expected=" + std::to_string(expected));
 }
 void checkTriple(const ev::RankingResult& r, double k, double w, double n) {
-  near(r.kendallDistance, k); near(r.weightedKendallDistance, w); near(r.normalizedWeightedKendallDistance, n);
+  near(r.kendallDistance, k); near(r.weightedKendallDistance, w); near(r.normalizedWeightedKendallDistance.value(), n);
 }
 template <typename Action>
 void rejects(Action action, const std::string& expected = "") {
@@ -111,7 +111,12 @@ void testCoreMetricsAndValidation(const fs::path& dir) {
   rejects([&] { ev::RankingEvaluator e(2,10,10,th4,true); e.addConditionalPrediction({2,10,0,1,0.5}, 1); e.addConditionalPrediction({2,10,0,1,0.5}, 1); });
   rejects([&] { ev::RankingEvaluator e(2,10,10,th4,true);
     for (int a=0;a<4;++a) for (int b=a+1;b<4;++b) { e.addConditionalPrediction({2,10,a,b,0.5},1); if (a||b!=1) e.addConditionalPrediction({2,10,a,b,0.5},-1); } e.finish(); });
-  rejects([] { ev::RankingEvaluator e(0,10,10,{1,1,1}); }, "全員同一");
+  ev::RankingEvaluator tied(0, 10, 10, {1, 1});
+  tied.addPrediction({0, 10, 0, 1, 0.75});
+  const auto tiedResult = tied.finish();
+  near(tiedResult[0].kendallDistance, 0.5);
+  near(tiedResult[0].weightedKendallDistance, 0);
+  require(!tiedResult[0].normalizedWeightedKendallDistance);
   for (const auto& p : std::vector<std::vector<double>>{{1,qnan},{1,inf},{1}}) rejects([&] { ev::RankingEvaluator e(0,10,10,p); });
   rejects([] { ev::RankingEvaluator e(-1,10,10,{1,2}); }); rejects([] { ev::RankingEvaluator e(0,5,10,{1,2}); });
   for (const auto& bad : std::vector<ev::PredictionRow>{{1,10,0,1,0.5},{0,0,0,1,0.5},{0,15,0,1,0.5},{0,20,0,1,0.5},{0,10,-1,1,0.5},{0,10,1,1,0.5},
@@ -136,8 +141,8 @@ void testCoreMetricsAndValidation(const fs::path& dir) {
   ev::RankingEvaluator ex(0,10,10,thN), rv(0,10,10,thN), ti(0,10,10,thN);
   for (int a = 0; a < n; ++a) for (int b = a + 1; b < n; ++b) { ex.addPrediction({0,10,a,b,0.75}); rv.addPrediction({0,10,a,b,0.25}); ti.addPrediction({0,10,a,b,0.5}); }
   checkTriple(ex.finish()[0], 0, 0, 0);
-  near(rv.finish()[0].kendallDistance, 499500); near(rv.finish()[0].normalizedWeightedKendallDistance, 1);
-  near(ti.finish()[0].kendallDistance, 249750); near(ti.finish()[0].normalizedWeightedKendallDistance, 0.5);
+  near(rv.finish()[0].kendallDistance, 499500); near(rv.finish()[0].normalizedWeightedKendallDistance.value(), 1);
+  near(ti.finish()[0].kendallDistance, 249750); near(ti.finish()[0].normalizedWeightedKendallDistance.value(), 0.5);
 }
 
 void testIntegrationServices(const fs::path& dir, const fs::path& stubPath) {
@@ -164,7 +169,7 @@ void testIntegrationServices(const fs::path& dir, const fs::path& stubPath) {
   require(evalRes.output == run0 / "elo_ranking.csv" && evalRes.cleanupWarning.empty());
   rejects([&] { ev::evaluateRunRanking(0, "Elo"); }, "すでに存在します");
   { const io::RunLock w("runs/.run_0001.lock"); rejects([&] { ev::evaluateRunRanking(0, "Elo", &w); }, "対象runのロック"); }
-  near(io::readRankingCsv(evalRes.output.string(), 0, 20, 10, 4)[0].normalizedWeightedKendallDistance, ev::calculateRunRanking(0, "Elo")[0].normalizedWeightedKendallDistance);
+  near(io::readRankingCsv(evalRes.output.string(), 0, 20, 10, 4)[0].normalizedWeightedKendallDistance.value(), ev::calculateRunRanking(0, "Elo")[0].normalizedWeightedKendallDistance.value());
 
   std::ostringstream log; ev::plotRun(0, false, "g-rank", stubPath.string(), log, nullptr, false, true);
   require(fs::is_regular_file(run0/"g-rank/ranking_kendall.svg") && !fs::exists(run0/"g-rank/mse.svg") &&

@@ -11,6 +11,7 @@
 #include <vector>
 #include <functional>
 #include <iosfwd>
+#include <optional>
 
 void writePlayers(const std::vector<int>& players, const std::string& outputPath);
 void writeMatches(const std::vector<Match>& matches, const std::string& outputPath);
@@ -50,6 +51,14 @@ void readConditionalPredictionsCsv(const std::string& path,
   evaluation::MseEvaluator& positive, evaluation::MseEvaluator& negative);
 void readConditionalPredictionsCsv(const std::string& path,
   evaluation::RankingEvaluator& evaluator);
+void consumeConditionalPredictionsCsv(const std::string& path,
+  const std::function<void(const evaluation::PredictionRow&, int)>& consume);
+inline constexpr char kFixtureForecastHeader[] = "run_id,match_id,player_a,player_b,z,p_a,log_p_a,log_p_b";
+void writeFixtureForecastHeader(std::ostream& file);
+void writeFixtureForecast(std::ostream& file, int runID, const Match& match, int z,
+  const ratings::Forecast& forecast);
+void consumeFixtureForecasts(const std::string& path,
+  const std::function<void(const evaluation::FixtureForecastRow&)>& consume);
 void writeConditions(const std::vector<Match>& matches, const std::string& path);
 void readConditionsCsv(const std::string& path, std::vector<Match>& matches);
 void readOnlinePredictionsCsv(const std::string& path,
@@ -63,6 +72,13 @@ std::vector<double> readGlicko2RatingsCsv(const std::string& path, int numPlayer
 std::vector<evaluation::MseResult> readMseCsv(
   const std::string& path, int runID, int matchesPerPlayer, int interval
 );
+struct ExperimentSummaryRow {
+  std::string condition, method, metric;
+  int matchesPerPlayer;
+  std::optional<double> mean;
+};
+void consumeExperimentSummaryCsv(const std::string& path,
+  const std::function<void(const ExperimentSummaryRow&)>& consume);
 void writeMseCsv(
   const std::string& path, int runID, const std::vector<evaluation::MseResult>& results
 );

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "project10/simulation/matches.hpp"
+#include "project10/ratings/forecast.hpp"
 #include <string>
 #include <vector>
 
@@ -13,6 +14,19 @@ struct OnlinePrediction {
   double elo;
   double advantage;
 };
+struct FixtureForecastRow {
+  int runID;
+  std::uint64_t matchID;
+  ratings::Fixture fixture;
+  ratings::Forecast forecast;
+};
+struct ForecastMetrics {
+  int matchesPerPlayer;
+  double logLoss, brier;
+};
+std::vector<ForecastMetrics> calculateForecastMetrics(const std::string& path, int runID,
+  const std::vector<Match>& matches, int numPlayers, int interval, bool usesSide);
+
 struct OnlineMetrics {
   int matchesPerPlayer;
   double eloLogLoss, advantageLogLoss, eloBrier, advantageBrier;

@@ -23,6 +23,7 @@ struct RankNetFit {
 RankNetFit fitRankNet(int numPlayers, const std::vector<Match>& matches,
                      bool usesSide, TrainingDevice device = TrainingDevice::Auto);
 double writeRankNetPredictions(std::ostream& output, int runID, int numPlayers, int interval,
-                              const std::vector<Match>& matches, const RankNetModel& model);
+                              const std::vector<Match>& matches, const RankNetModel& model,
+                              std::ostream* online = nullptr);
 
 }

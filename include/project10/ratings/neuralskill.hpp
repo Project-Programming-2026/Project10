@@ -32,6 +32,6 @@ NeuralSkillFit fitNeuralSkill(int numPlayers, const std::vector<Match>& matches,
 double writeNeuralSkillPredictions(std::ostream& output, int runID, int numPlayers, int interval,
                                    const std::vector<Match>& matches, const NeuralSkillModel& model,
                                    UpdateScope scope = UpdateScope::Pair,
-                                   const std::vector<double>& weights = {});
+                                   const std::vector<double>& weights = {}, std::ostream* online = nullptr);
 
 }

@@ -108,7 +108,9 @@ ReusePlan inspectReusableRun(int runID, const io::RunLock& lock, bool allMethods
           const auto& a = cachedRank[i]; const auto& b = calculatedRank[i];
           if (!withinTolerance(a.kendallDistance, b.kendallDistance) ||
               !withinTolerance(a.weightedKendallDistance, b.weightedKendallDistance) ||
-              !withinTolerance(a.normalizedWeightedKendallDistance, b.normalizedWeightedKendallDistance))
+              (a.normalizedWeightedKendallDistance.has_value() != b.normalizedWeightedKendallDistance.has_value()) ||
+              (a.normalizedWeightedKendallDistance &&
+               !withinTolerance(*a.normalizedWeightedKendallDistance, *b.normalizedWeightedKendallDistance)))
             throw std::runtime_error(std::string(method) + ": 保存済み順位評価が再計算値と一致しません。");
         }
         plan.ranking.insert(method);

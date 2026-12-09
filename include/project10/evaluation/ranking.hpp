@@ -2,6 +2,7 @@
 
 #include "project10/evaluation/mse.hpp"
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace project10::evaluation {
@@ -9,7 +10,8 @@ inline constexpr char kRankingDefinition[] = "expected_wins_borda_half_tie_v2";
 
 struct RankingResult {
   int matchesPerPlayer;
-  double kendallDistance, weightedKendallDistance, normalizedWeightedKendallDistance;
+  double kendallDistance, weightedKendallDistance;
+  std::optional<double> normalizedWeightedKendallDistance;
 };
 class RankingEvaluator {
 public:
