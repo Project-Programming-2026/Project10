@@ -6,6 +6,7 @@
 #include "project10/io/csv.hpp"
 #include "project10/io/process.hpp"
 #include "project10/simulation/run.hpp"
+#include "experiment.hpp"
 
 #include <charconv>
 #include <fstream>
@@ -175,13 +176,39 @@ int main(int argc, char** argv) {
   try {
     bool png = false, reuse = false, allMethods = false, comparison = false, ranking = false;
     std::size_t jobs = 1;
-    std::string gnuplot = "gnuplot", name = "graphs";
+    std::string gnuplot = "gnuplot", name = "graphs", experimentMode, preset;
+    std::optional<int> prepareBase;
+    project10::simulation::WinProbabilityModel model = project10::simulation::ProbitModel{1.0};
+    bool scaleSpecified = false;
+    const auto readID = [](const std::string_view value) {
+      int id;
+      const auto end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, id);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || id < 0)
+        throw std::invalid_argument("run IDが不正です。");
+      return id;
+    };
     for (int i = 1; i < argc; ++i) {
       const std::string option = argv[i];
       if (option == "--png") png = true;
       else if (option == "--all-methods") allMethods = true;
       else if (option == "--comparison") comparison = true;
       else if (option == "--ranking") ranking = true;
+      else if (option == "--experiment" && experimentMode.empty() && i + 1 < argc) experimentMode = argv[++i];
+      else if (option == "--prepare-experiment" && !prepareBase && i + 2 < argc) {
+        preset = argv[++i];
+        prepareBase = readID(argv[++i]);
+      } else if ((option == "--performance-std" || option == "--logistic-scale") &&
+                 !scaleSpecified && i + 1 < argc) {
+        scaleSpecified = true;
+        std::istringstream value(argv[++i]);
+        value.imbue(std::locale::classic());
+        double scale;
+        if (!(value >> scale) || !(value >> std::ws).eof())
+          throw std::invalid_argument(option + "に正の有限値を指定してください。");
+        if (option == "--logistic-scale") model = project10::simulation::LogisticModel{scale};
+        else model = project10::simulation::ProbitModel{scale};
+      }
       else if (option == "--ranked-reference-run")
         throw std::invalid_argument("--ranked-reference-runは使用できません。固定の参照分布を使うには、新しいrunで--all-methodsを指定してください。");
       else if (option == "--reuse-existing") reuse = true;
@@ -200,9 +227,20 @@ int main(int argc, char** argv) {
                      "--comparisonを指定すると、先手・後手の条件付き評価を行います。6手法を評価する場合は--all-methodsも指定してください。\n"
                      "--rankingを指定すると、順位距離の評価CSVとグラフも生成します。\n"
                      "設定のneuralskill_training_runを指定すると、NeuralSkill（probit・logistic）とRankNetを追加で評価します。\n"
-                     "--jobs 2を指定すると、最大2手法の予測CSVを並列に生成します。既定は1です。\n";
+                     "--jobs 2を指定すると、最大2手法の予測CSVを並列に生成します。既定は1です。\n"
+                     "project10_run --prepare-experiment smoke|pilot|formal 開始runID [--performance-std N | --logistic-scale N]\n"
+                     "project10_run --experiment train|p0|all [--reuse-existing] [--jobs N] [--png] [--name graphs] [--gnuplot executable]\n";
         return 0;
       } else throw std::invalid_argument("不正なオプションです: " + option);
+    }
+    if ((!experimentMode.empty() && prepareBase) || (scaleSpecified && !prepareBase) ||
+        (!experimentMode.empty() && experimentMode != "all" && allMethods))
+      throw std::invalid_argument("実験のオプションの組み合わせが不正です。");
+    const project10::experiment::Options experimentOptions{argv[0], jobs, reuse, png, name, gnuplot};
+    if (prepareBase) {
+      project10::experiment::prepare(preset, *prepareBase, model);
+      std::cout << "実験設定を生成しました: " << preset << ' ' << *prepareBase << '\n';
+      return 0;
     }
     std::cout << "Enter run ID: ";
     std::string input;
@@ -211,6 +249,11 @@ int main(int argc, char** argv) {
     int runID;
     if (!(parser >> runID) || runID < 0 || !(parser >> std::ws).eof())
       throw std::invalid_argument("run IDが不正です。");
+    if (!experimentMode.empty()) {
+      stage = "一括比較";
+      project10::experiment::run(runID, experimentMode, experimentOptions);
+      return 0;
+    }
     const auto run = fs::absolute(fs::path("runs") / io::runDirectoryName(runID));
     if (!reuse && fs::exists(fs::symlink_status(run))) throw std::runtime_error("既存runへの上書きはできません。新しいrun IDを指定するか、--reuse-existingで既存の成果物を再利用してください。");
     if (reuse && (fs::is_symlink(run) || !fs::is_directory(run)))
