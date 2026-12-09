@@ -1,4 +1,5 @@
 #include "project10/ratings/trueskill.hpp"
+#include "project10/io/csv.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -94,7 +95,7 @@ double predict(const TrueSkillRating& a, const TrueSkillRating& b,
 
 void writePredictions(
   std::ostream& output, std::ostream* effectTrace, int runID, int numPlayers, int interval,
-  const std::vector<Match>& matches
+  const std::vector<Match>& matches, std::ostream* online
 ) {
   if (runID < 0 || numPlayers < 2 || numPlayers % 2 != 0 || interval <= 0) {
     throw std::invalid_argument("TrueSkillの予測設定が不正です。");
@@ -118,6 +119,7 @@ void writePredictions(
                  << std::setprecision(std::numeric_limits<double>::max_digits10);
     trace(0);
   }
+  if (online) io::writeFixtureForecastHeader(*online);
   std::uint64_t processed = 0;
   for (const auto& match : matches) {
     if (match.playerA < 0 || match.playerB < 0 || match.playerA >= numPlayers ||
@@ -126,6 +128,13 @@ void writePredictions(
     }
     auto& a = players[match.playerA];
     auto& b = players[match.playerB];
+    if (online) {
+      const auto p = predictTrueSkillWithSide(a, b, side, match.condition);
+      const auto q = predictTrueSkillWithSide(b, a, side, -match.condition);
+      constexpr auto smallest = std::numeric_limits<double>::min();
+      io::writeFixtureForecast(*online, runID, match, match.condition,
+        {p, std::log(std::max(p, smallest)), std::log(std::max(q, smallest))});
+    }
     if (effectTrace) {
       updateTrueSkillWithSide(a, b, side, match.resultA, match.condition);
     } else {
@@ -154,7 +163,7 @@ void writePredictions(
       }
     }
   }
-  if (!output || (effectTrace && !*effectTrace)) {
+  if (!output || (effectTrace && !*effectTrace) || (online && !*online)) {
     throw std::runtime_error("TrueSkillのCSVへの書き込みに失敗しました。");
   }
 }
@@ -184,14 +193,14 @@ double predictTrueSkillWithSide(const TrueSkillRating& a, const TrueSkillRating&
 void writeTrueSkillPredictions(
   std::ostream& output, int runID, int numPlayers, int interval, const std::vector<Match>& matches
 ) {
-  writePredictions(output, nullptr, runID, numPlayers, interval, matches);
+  writePredictions(output, nullptr, runID, numPlayers, interval, matches, nullptr);
 }
 
 void writeTrueSkillWithSidePredictions(
   std::ostream& output, std::ostream& effectTrace, int runID, int numPlayers, int interval,
-  const std::vector<Match>& matches
+  const std::vector<Match>& matches, std::ostream* online
 ) {
-  writePredictions(output, &effectTrace, runID, numPlayers, interval, matches);
+  writePredictions(output, &effectTrace, runID, numPlayers, interval, matches, online);
 }
 
 }

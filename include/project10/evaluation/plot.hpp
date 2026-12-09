@@ -6,6 +6,7 @@
 #include "project10/io/run_lock.hpp"
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,5 +34,22 @@ void plotRun(int runID, bool png, const std::string& name,
 std::filesystem::path plotFiles(const std::vector<CsvSeriesInput>& inputs,
   const std::string& name, bool png, const std::string& gnuplot,
   const std::vector<std::string>& arguments = {}, bool ranking = false);
+
+struct MetricPoint {
+  int matchesPerPlayer;
+  std::optional<double> value;
+};
+struct MetricSeries {
+  std::string algorithm;
+  std::vector<MetricPoint> points;
+  std::string color = {};
+};
+struct MetricPlot {
+  std::string stem, label;
+  std::vector<MetricSeries> series;
+  std::string missingReason = "No values available";
+};
+void plotMetrics(const std::filesystem::path& output, const std::string& title,
+                 const std::vector<MetricPlot>& plots, bool png, const std::string& gnuplot);
 
 }  // namespace project10::evaluation

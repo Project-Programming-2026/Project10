@@ -31,7 +31,7 @@ struct RankingMetricSpec {
 const RankingMetricSpec rankingMetrics[] = {
   {"ranking_kendall", "Kendall distance", 2, false, [](const RankingResult& r) { return r.kendallDistance; }},
   {"ranking_weighted_kendall", "Weighted Kendall distance", 3, false, [](const RankingResult& r) { return r.weightedKendallDistance; }},
-  {"ranking_normalized_weighted_kendall", "Normalized weighted Kendall distance", 4, true, [](const RankingResult& r) { return r.normalizedWeightedKendallDistance; }},
+  {"ranking_normalized_weighted_kendall", "Normalized weighted Kendall distance", 4, true, [](const RankingResult& r) { return r.normalizedWeightedKendallDistance.value_or(std::numeric_limits<double>::quiet_NaN()); }},
 };
 
 void runGnuplot(const std::string& program, const fs::path& directory) {
@@ -86,20 +86,39 @@ void appendRankingSection(std::ostringstream& script, int maximum, const std::ve
   for (std::size_t i = 0; i < series.size(); ++i) {
     if (includeSource) script << "# " << series[i].algorithm << " (ranking) <- " << series[i].sourceFile << '\n';
     script << "$rank" << i << " << EOD\n";
-    for (const auto& p : series[i].points)
-      script << p.matchesPerPlayer << ' ' << p.kendallDistance << ' ' << p.weightedKendallDistance << ' ' << p.normalizedWeightedKendallDistance << '\n';
+    for (const auto& p : series[i].points) {
+      script << p.matchesPerPlayer << ' ' << p.kendallDistance << ' ' << p.weightedKendallDistance << ' ';
+      if (p.normalizedWeightedKendallDistance) script << *p.normalizedWeightedKendallDistance;
+      else script << "NaN";
+      script << '\n';
+    }
     script << "EOD\n";
   }
   for (const auto& m : rankingMetrics) {
     double largest = 0.0;
-    for (const auto& method : series) for (const auto& p : method.points) largest = std::max(largest, m.extract(p));
+    bool hasValues = false;
+    for (const auto& method : series) for (const auto& p : method.points) {
+      if (!std::isfinite(m.extract(p))) continue;
+      hasValues = true;
+      largest = std::max(largest, m.extract(p));
+    }
     script << "set title '" << prefix << m.label << " comparison" << suffix << "'\nset xlabel 'Cumulative matches per player'\nset ylabel '" << m.label << "'\n"
            << "set xrange [0:" << maximum << "]\nset yrange [0:" << std::setprecision(6) << niceUpperBound(largest, m.capAtOne) << "]\n"
            << std::setprecision(std::numeric_limits<double>::max_digits10) << "set grid xtics ytics\nset key outside right center\n"
-           << "set terminal svg size 1000,650 noenhanced\nset output '" << m.stem << ".svg'\nplot ";
-    for (std::size_t i = 0; i < series.size(); ++i) { if (i != 0) script << ", "; formatTitle(script, i, series[i], m.column); }
+           << "set terminal svg size 1000,650 noenhanced\n";
+    if (!hasValues) script << "set label 1 'Undefined: all latent abilities are equal' at graph 0.15,0.5\n";
+    script << "set output '" << m.stem << ".svg'\nplot ";
+    if (!hasValues) {
+      script << "0 with points pointsize 0 notitle";
+    } else {
+      for (std::size_t i = 0; i < series.size(); ++i) {
+        if (i != 0) script << ", ";
+        formatTitle(script, i, series[i], m.column);
+      }
+    }
     script << "\nunset output\n";
     if (png) script << "set terminal pngcairo size 1000,650 noenhanced\nset output '" << m.stem << ".png'\nreplot\nunset output\n";
+    if (!hasValues) script << "unset label 1\n";
   }
 }
 
@@ -429,4 +448,77 @@ void plotRun(int runID, bool png, const std::string& name,
   }
   log << "グラフ保存先: " << output.string() << "（plot.gpに描画データ・条件を保存）\n";
 }
+void plotMetrics(const fs::path& output, const std::string& title,
+                 const std::vector<MetricPlot>& plots, bool png, const std::string& gnuplot) {
+  const auto safeLabel = [](const std::string& label) {
+    if (std::any_of(label.begin(), label.end(), [](unsigned char c) { return c < 32 || c == 127 || c == '`'; }))
+      throw std::invalid_argument("描画のラベルに使用できない文字が含まれています。");
+    return plotLabel(label);
+  };
+  if (!fs::create_directory(output)) throw std::runtime_error("描画先がすでに存在します。");
+  std::ofstream script(output / "plot.gp");
+  script.exceptions(std::ios::failbit | std::ios::badbit);
+  script.imbue(std::locale::classic());
+  script << std::setprecision(std::numeric_limits<double>::max_digits10)
+         << "set xlabel 'Cumulative matches per player'\nset grid xtics ytics\nset key outside right center\n";
+  for (const auto& plot : plots) {
+    if (plot.stem.empty() || plot.stem.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+      throw std::invalid_argument("グラフのファイル名に使用できない文字が含まれています。");
+    int maximum = 1;
+    std::vector<std::size_t> populated;
+    for (std::size_t i = 0; i < plot.series.size(); ++i) {
+      bool hasData = false;
+      script << "$metric" << i << " << EOD\n";
+      for (const auto& point : plot.series[i].points) {
+        maximum = std::max(maximum, point.matchesPerPlayer);
+        script << point.matchesPerPlayer << ' ';
+        if (point.value && std::isfinite(*point.value)) {
+          script << *point.value;
+          hasData = true;
+        } else {
+          script << "NaN";
+        }
+        script << '\n';
+      }
+      script << "EOD\n";
+      if (hasData) populated.push_back(i);
+    }
+    script << "set title " << safeLabel(title + " - " + plot.label)
+           << "\nset ylabel " << safeLabel(plot.label) << "\nset xrange [0:" << maximum << "]\n";
+    if (populated.empty()) {
+      script << "set yrange [0:1]\nset label 1 " << safeLabel(plot.missingReason) << " at graph 0.15,0.5\n";
+    } else {
+      script << "set autoscale y\n";
+    }
+    script << "set term svg size 1200,680 noenhanced\nset output '" << plot.stem << ".svg'\nplot ";
+    if (populated.empty()) {
+      script << "0 with points pointsize 0 notitle";
+    } else {
+      for (std::size_t i = 0; i < populated.size(); ++i) {
+        if (i) script << ", ";
+        const auto index = populated[i];
+        const auto& series = plot.series[index];
+        script << "$metric" << index << " using 1:2 with linespoints dashtype " << 1 + (index / 8);
+        if (!series.color.empty()) {
+          if (series.color.size() != 7 || series.color.front() != '#' ||
+              series.color.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos)
+            throw std::invalid_argument("系列の色は#付きの6桁の16進数で指定してください。");
+          script << " linecolor rgb '" << series.color << "' linewidth 2 pointtype " << 5 + index;
+        }
+        script << " title " << safeLabel(series.algorithm);
+      }
+    }
+    script << "\nunset output\n";
+    if (png) script << "set term pngcairo size 1200,680 noenhanced\nset output '"
+                    << plot.stem << ".png'\nreplot\nunset output\n";
+    if (populated.empty()) script << "unset label 1\n";
+  }
+  script.close();
+  runGnuplot(gnuplot, output);
+  for (const auto& plot : plots) {
+    validateImage(output / (plot.stem + ".svg"), false);
+    if (png) validateImage(output / (plot.stem + ".png"), true);
+  }
+}
+
 }  // namespace project10::evaluation

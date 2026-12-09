@@ -29,7 +29,7 @@ void writeTrueSkillPredictions(
 );
 void writeTrueSkillWithSidePredictions(
   std::ostream& output, std::ostream& effectTrace, int runID, int numPlayers, int interval,
-  const std::vector<Match>& matches
+  const std::vector<Match>& matches, std::ostream* online = nullptr
 );
 
 }

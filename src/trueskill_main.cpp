@@ -20,17 +20,19 @@ void writeSideResults(const fs::path& temporary, const fs::path& output,
   fs::create_directory(temporary);
   const auto predictions = temporary / "predictions.csv";
   const auto trace = temporary / "side_effect.csv";
+  const auto online = temporary / "online.csv";
   try {
-    std::ofstream predictionFile(predictions), traceFile(trace);
-    if (!predictionFile || !traceFile) {
+    std::ofstream predictionFile(predictions), traceFile(trace), onlineFile(online);
+    if (!predictionFile || !traceFile || !onlineFile) {
       throw std::runtime_error("TrueSkillの一時ファイルを開けません。");
     }
     project10::ratings::writeTrueSkillWithSidePredictions(
-      predictionFile, traceFile, runID, config.numPlayers, config.interval, matches
+      predictionFile, traceFile, runID, config.numPlayers, config.interval, matches, &onlineFile
     );
     predictionFile.close();
     traceFile.close();
-    if (!predictionFile || !traceFile) {
+    onlineFile.close();
+    if (!predictionFile || !traceFile || !onlineFile) {
       throw std::runtime_error("TrueSkillのCSVを保存できません。");
     }
     fs::rename(temporary, output);
@@ -38,6 +40,7 @@ void writeSideResults(const fs::path& temporary, const fs::path& output,
     std::error_code ignored;
     fs::remove(predictions, ignored);
     fs::remove(trace, ignored);
+    fs::remove(online, ignored);
     fs::remove(temporary, ignored);
     throw;
   }

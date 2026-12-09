@@ -339,9 +339,10 @@ int side(const std::string& value) {
   if (value != "1" && value != "-1") throw std::invalid_argument("条件zには1または-1を指定してください。");
   return value == "1" ? 1 : -1;
 }
+}  // namespace
 
-template <typename Consume>
-void consumeConditionalPredictionsCsv(const std::string& path, Consume consume) {
+void consumeConditionalPredictionsCsv(const std::string& path,
+  const std::function<void(const evaluation::PredictionRow&, int)>& consume) {
   readCsv(path, "run_id,matches_per_player,player_a,player_b,z,predicted_p_a_wins", 6,
     [&](const auto& fields) {
       const evaluation::PredictionRow row{integer(fields[0]), integer(fields[1]),
@@ -349,7 +350,27 @@ void consumeConditionalPredictionsCsv(const std::string& path, Consume consume) 
       consume(row, side(fields[4]));
     });
 }
-}  // namespace
+
+void writeFixtureForecastHeader(std::ostream& file) {
+  file.imbue(std::locale::classic());
+  file << kFixtureForecastHeader << '\n' << std::setprecision(std::numeric_limits<double>::max_digits10);
+}
+
+void writeFixtureForecast(std::ostream& file, int runID, const Match& match, int z,
+  const ratings::Forecast& p) {
+  file << runID << ',' << match.matchID << ',' << match.playerA << ',' << match.playerB << ','
+       << z << ',' << p.p_a << ',' << p.log_p_a << ',' << p.log_p_b << '\n';
+}
+
+void consumeFixtureForecasts(const std::string& path,
+  const std::function<void(const evaluation::FixtureForecastRow&)>& consume) {
+  readCsv(path, kFixtureForecastHeader, 8, [&](const auto& f) {
+    const int z = f[4] == "0" ? 0 : side(f[4]);
+    const ratings::Forecast p{probability(f[5]), finiteValue(f[6]), finiteValue(f[7])};
+    ratings::validateForecast(p);
+    consume({integer(f[0]), integer<std::uint64_t>(f[1]), {integer(f[2]), integer(f[3]), z}, p});
+  });
+}
 
 void writeConditions(const std::vector<Match>& matches, const std::string& path) {
   std::ofstream file(path);
@@ -429,6 +450,19 @@ void writeOnlineMetricsCsv(const std::string& path, int runID,
   if (!file) throw std::runtime_error("試合前評価を書き込めません。");
 }
 
+void consumeExperimentSummaryCsv(const std::string& path,
+  const std::function<void(const ExperimentSummaryRow&)>& consume) {
+  readCsv(path, "condition,method,metric,matches_per_player,n,mean,sd,t95_lower,t95_upper", 9,
+    [&](const auto& fields) {
+      const int matches = integer(fields[3]);
+      const int count = integer(fields[4]);
+      if (matches == 0 || (count == 0) != (fields[5] == "NA"))
+        throw std::invalid_argument("評価時点または集団数と指標値の組み合わせが不正です。");
+      const auto mean = count == 0 ? std::nullopt : std::optional<double>(finiteValue(fields[5]));
+      consume({fields[0], fields[1], fields[2], matches, mean});
+    });
+}
+
 void writeMseCsv(
   const std::string& path, int runID, const std::vector<evaluation::MseResult>& results
 ) {
@@ -461,7 +495,13 @@ std::vector<evaluation::RankingResult> readRankingCsv(
       const double kendall = finiteValue(f[2]), weighted = finiteValue(f[3]);
       if (kendall < 0.0 || kendall > maxKendall) throw std::invalid_argument("Kendall距離が範囲外です: " + f[2]);
       if (weighted < 0.0) throw std::invalid_argument("重み付きKendall距離は0以上の有限な値で指定してください: " + f[3]);
-      if (!points.emplace(cp, evaluation::RankingResult{cp, kendall, weighted, probability(f[4], "正規化重み付きKendall距離")}).second)
+      std::optional<double> normalized;
+      if (f[4] == "NA") {
+        if (weighted != 0.0) throw std::invalid_argument("順位評価の欠測値と重み付き距離が一致しません。");
+      } else {
+        normalized = probability(f[4], "正規化重み付きKendall距離");
+      }
+      if (!points.emplace(cp, evaluation::RankingResult{cp, kendall, weighted, normalized}).second)
         throw std::invalid_argument("順位評価の評価時点が重複しています。");
     });
   if (points.size() != static_cast<std::size_t>(matchesPerPlayer / interval))
@@ -477,9 +517,12 @@ void writeRankingCsv(const std::string& path, int runID, const std::vector<evalu
   file.imbue(std::locale::classic());
   file << "run_id,matches_per_player,kendall_distance,weighted_kendall_distance,normalized_weighted_kendall_distance\n"
        << std::setprecision(std::numeric_limits<double>::max_digits10);
-  for (const auto& r : results)
-    file << runID << ',' << r.matchesPerPlayer << ',' << r.kendallDistance << ',' << r.weightedKendallDistance << ','
-         << r.normalizedWeightedKendallDistance << '\n';
+  for (const auto& r : results) {
+    file << runID << ',' << r.matchesPerPlayer << ',' << r.kendallDistance << ',' << r.weightedKendallDistance << ',';
+    if (r.normalizedWeightedKendallDistance) file << *r.normalizedWeightedKendallDistance;
+    else file << "NA";
+    file << '\n';
+  }
   file.close(); if (!file) throw std::runtime_error("順位評価出力ファイルへの書き込みに失敗しました: " + path);
 }
 

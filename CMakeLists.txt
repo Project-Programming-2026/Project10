@@ -42,6 +42,7 @@ add_library(project10_core
   src/ratings/ranked_glicko2.cpp
   src/simulation/run.cpp
   src/evaluation/MSE.cpp
+  src/evaluation/experiment.cpp
   src/evaluation/ranking.cpp
   src/evaluation/online.cpp
   src/evaluation/reference.cpp
