@@ -3,10 +3,12 @@
 #include "project10/io/sha256.hpp"
 #include "project10/io/rating_cli.hpp"
 #include "project10/ratings/integrated.hpp"
+#include "project10/ratings/integrated_prior.hpp"
 #include "neuralskill_model_io.hpp"
 #include "integrated_build_info.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +18,8 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,7 +31,46 @@ namespace io = project10::io;
 using namespace project10::ratings;
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
-constexpr auto usage = "使い方: project10_integrated predict <reference-compat|fixed|adaptive|zero-start|cold|cold-compat|hidden> [model.json]";
+constexpr auto usage = "使い方: project10_integrated predict <reference-compat|fixed|adaptive|zero-start|cold|cold-compat|hidden> [model.json]"
+  " [--prior-reference 学習runの出力ディレクトリ --prior-checkpoint 1人当たりの試合数 --prior-alpha <0|0.25|0.5>]";
+#ifdef PROJECT10_INTEGRATED_TEST_FAKE
+constexpr bool fakeBuild = true;
+#else
+constexpr bool fakeBuild = false;
+#endif
+
+// 4.3節：独立した学習runの推定周辺分布から、新しい集団の個人初期分散を決める指定。
+struct PriorOptions {
+  fs::path reference;     // 学習runで出力したintegrated_<profile>ディレクトリ
+  int checkpoint;         // 使う時点（1人当たりの試合数）
+  std::string alphaText;  // 出力先の名前に使う、指定どおりの表記
+  double alpha;
+};
+
+// 末尾の--prior-*を取り除いて返す。3つとも1回ずつ指定する。
+std::optional<PriorOptions> takePriorOptions(std::vector<std::string>& args) {
+  const auto first = std::find_if(args.begin(), args.end(),
+    [](const std::string& arg) { return arg.rfind("--prior-", 0) == 0; });
+  if (first == args.end()) return std::nullopt;
+  std::map<std::string, std::string> values;
+  for (auto it = first; it != args.end(); it += 2) {
+    if (it + 1 == args.end() || !values.emplace(*it, *(it + 1)).second) throw std::invalid_argument(usage);
+  }
+  args.erase(first, args.end());
+  if (values.size() != 3 || !values.count("--prior-reference") || !values.count("--prior-checkpoint") ||
+      !values.count("--prior-alpha") || values.at("--prior-reference").empty())
+    throw std::invalid_argument(usage);
+
+  const auto& checkpointText = values.at("--prior-checkpoint");
+  int checkpoint = 0;
+  const auto parsed = std::from_chars(checkpointText.data(), checkpointText.data() + checkpointText.size(), checkpoint);
+  if (parsed.ec != std::errc{} || parsed.ptr != checkpointText.data() + checkpointText.size() || checkpoint <= 0)
+    throw std::invalid_argument("--prior-checkpointは正の整数で指定してください。");
+  const auto& alphaText = values.at("--prior-alpha");
+  const std::map<std::string, double> allowed{{"0", 0.0}, {"0.25", 0.25}, {"0.5", 0.5}};
+  if (!allowed.count(alphaText)) throw std::invalid_argument("--prior-alphaは0、0.25、0.5のいずれかにしてください。");
+  return PriorOptions{values.at("--prior-reference"), checkpoint, alphaText, allowed.at(alphaText)};
+}
 
 RatingConfig profileConfig(std::string_view profile, int runID, const json& saved) {
   RatingConfig cfg;
@@ -160,15 +203,51 @@ const char* sideModeName(SideMode mode) {
   throw std::logic_error("先手効果のモードが不正です。");
 }
 
+// 学習runの出力をロック下へコピーしてから検査・読み込みし、個人初期分散をconfigへ設定する。
+// 同じ尺度（同じ傾き）・指定した1時点の推定周辺分布だけを使い、評価中には再推定しない。
+json applyPrior(const PriorOptions& options, int runID, const fs::path& stage, RatingConfig& config, json& inputs) {
+  const auto snapshot = stage / "prior_reference";
+  fs::create_directory(snapshot);
+  json hashes = json::object();
+  for (const auto* name : {"manifest.json", "marginals.csv"}) {
+    const auto source = options.reference / name;
+    if (!fs::is_regular_file(fs::symlink_status(source)))
+      throw std::invalid_argument("参照分布の入力は通常のファイルで指定してください: " + source.string());
+    fs::copy_file(source, snapshot / name);
+    hashes[name] = inputHash(source, snapshot / name);
+    inputs.push_back(hashes[name]);
+  }
+
+  std::ifstream file(snapshot / "manifest.json", std::ios::binary);
+  const auto reference = json::parse(file);
+  const int referenceRun = reference.at("run_id").get<int>();
+  if (reference.at("status") != "success" || reference.value("test_fake", false) != fakeBuild)
+    throw std::invalid_argument("参照分布には、同じビルド種別で正常に終了した出力を指定してください。");
+  if (referenceRun == runID) throw std::invalid_argument("参照分布は評価runとは別の学習runで推定してください。");
+  if (reference.at("rating_config").at("slope").get<double>() != config.slope)
+    throw std::invalid_argument("参照分布と評価で傾きが一致しません。同じ尺度で推定した分布を指定してください。");
+
+  const auto marginals = io::readPlayerMarginalsCsv((snapshot / "marginals.csv").string(), referenceRun, options.checkpoint);
+  const double secondMoment = referenceSecondMoment(marginals);
+  config.initial_player_variance = estimateInitialVariance(marginals, options.alpha);
+  fs::remove_all(snapshot);
+  return {{"reference_run_id", referenceRun}, {"reference_profile", reference.at("profile")},
+          {"checkpoint_matches_per_player", options.checkpoint}, {"players", marginals.size()},
+          {"second_moment", secondMoment}, {"alpha", options.alpha},
+          {"initial_player_variance", config.initial_player_variance},
+          {"manifest", hashes["manifest.json"]}, {"marginals", hashes["marginals.csv"]}};
+}
+
 void run(const std::vector<std::string>& arguments, int runID, const std::string& profile,
-         const fs::path& model, Clock::time_point started) {
+         const fs::path& model, const std::optional<PriorOptions>& prior, Clock::time_point started) {
   const auto directory = fs::path("runs") / io::runDirectoryName(runID);
   if (!fs::is_directory(fs::symlink_status(directory.parent_path())) ||
       !fs::is_directory(fs::symlink_status(directory)))
     throw std::invalid_argument("runsとrunの保存先は通常のディレクトリにしてください。");
   const auto lockPath = directory.parent_path() / ("." + directory.filename().string() + ".lock");
   const io::RunLock lock(lockPath);
-  const auto destination = directory / ("integrated_" + profile);
+  // alphaごとに開発用runを再生して比べられるよう、出力先を分ける。
+  const auto destination = directory / ("integrated_" + profile + (prior ? "_prior_" + prior->alphaText : ""));
   if (fs::exists(fs::symlink_status(destination))) throw std::runtime_error("プロファイルの出力先がすでにあります。");
 
   const StagedRun stage(lockPath);
@@ -191,7 +270,7 @@ void run(const std::vector<std::string>& arguments, int runID, const std::string
   if (!hidden && !schedule.conditional)
     throw std::invalid_argument("先後を使うプロファイルには比較runの設定が必要です。");
   const auto saved = snapshot.empty() ? json{} : io::neuralskill::readModel(snapshot);
-  const auto config = profileConfig(profile, runID, saved);
+  auto config = profileConfig(profile, runID, saved);
   json provenance = nullptr;
   if (!snapshot.empty()) {
     provenance = {{"input", inputs.back()}, {"training_run", saved.at("training_run")},
@@ -200,6 +279,7 @@ void run(const std::vector<std::string>& arguments, int runID, const std::string
     if (saved.contains("training_log_loss")) provenance["training_log_loss"] = saved.at("training_log_loss");
     fs::remove(snapshot);
   }
+  const json priorRecord = prior ? applyPrior(*prior, runID, stage.path, config, inputs) : json(nullptr);
   io::validatePlayersCsv(playersPath.string(), schedule.numPlayers);
   auto matches = io::readMatchesCsv(matchesPath.string(), schedule.numPlayers, schedule.matchesPerPlayer, schedule.period);
   if (!hidden) io::readConditionsCsv(conditionsPath.string(), matches);
@@ -207,7 +287,7 @@ void run(const std::vector<std::string>& arguments, int runID, const std::string
   const json manifest{
     {"schema_version", 1}, {"run_id", runID}, {"profile", profile}, {"git_commit", PROJECT10_INTEGRATED_GIT_SHA},
     {"git_dirty", PROJECT10_INTEGRATED_GIT_DIRTY},
-    {"arguments", arguments}, {"inputs", inputs}, {"model", provenance},
+    {"arguments", arguments}, {"inputs", inputs}, {"model", provenance}, {"prior", priorRecord},
     {"rating_config", {{"mode", sideModeName(config.mode)}, {"slope", config.slope}, {"initial_side_mean", config.initial_side_mean},
       {"initial_side_variance", config.initial_side_variance}, {"player_drift_variance", config.player_drift_variance},
       {"initial_player_variance", config.initial_player_variance}}},
@@ -232,17 +312,20 @@ int main(int argc, char** argv) {
       std::cout << usage << '\n';
       return 0;
     }
-    if ((argc != 3 && argc != 4) || std::string_view(argv[1]) != "predict") throw std::invalid_argument(usage);
-    const std::string profile = argv[2];
+    std::vector<std::string> args(argv + 1, argv + argc);
+    const auto prior = takePriorOptions(args);
+    if ((args.size() != 2 && args.size() != 3) || args[0] != "predict") throw std::invalid_argument(usage);
+    const std::string profile = args[1];
     const bool cold = profile == "cold" || profile == "cold-compat";
     if (!cold && profile != "reference-compat" && profile != "fixed" && profile != "adaptive" &&
         profile != "zero-start" && profile != "hidden") throw std::invalid_argument(usage);
-    if (cold ? argc != 3 : argc != 4 || std::string_view(argv[3]).empty()) throw std::invalid_argument(usage);
+    if (cold ? args.size() != 2 : args.size() != 3 || args[2].empty()) throw std::invalid_argument(usage);
 #ifdef PROJECT10_INTEGRATED_TEST_FAKE
     if (!fs::equivalent(fs::current_path().parent_path(), PROJECT10_INTEGRATED_TEST_ROOT))
       throw std::invalid_argument("FakeはCTestの専用作業先で実行してください。");
 #endif
-    run({argv + 1, argv + argc}, io::resolveOrPromptRunID({}), profile, cold ? fs::path{} : fs::path(argv[3]), started);
+    run({argv + 1, argv + argc}, io::resolveOrPromptRunID({}), profile, cold ? fs::path{} : fs::path(args[2]),
+        prior, started);
   } catch (const std::exception& error) {
     std::cerr << "エラー: " << error.what() << '\n';
     return 1;

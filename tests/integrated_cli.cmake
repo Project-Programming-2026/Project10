@@ -9,14 +9,21 @@ math(EXPR tail "65536 + 63 - ${length}")
 string(REPEAT " " ${tail} padding)
 file(WRITE "${model}" "${modelJson}${padding}")
 file(WRITE "${TEST_ROOT}/run-id.txt" "1\n")
+file(WRITE "${TEST_ROOT}/run-id-3.txt" "3\n")
+set(runInput "${TEST_ROOT}/run-id.txt")
 set(matchesHeader "match_id,period_id,player_a,player_b,result_a\n")
 set(conditionsHeader "match_id,z\n")
 
+# 3つ目の引数でrun IDを変えられる（1桁、既定は1）。
 function(prepare case rounds)
-  set(directory "${TEST_ROOT}/${case}/runs/run_0001")
+  set(id 1)
+  if(ARGC GREATER 2)
+    set(id "${ARGV2}")
+  endif()
+  set(directory "${TEST_ROOT}/${case}/runs/run_000${id}")
   file(MAKE_DIRECTORY "${directory}")
   file(WRITE "${directory}/config.json"
-    "{\"run_id\":1,\"num_players\":8,\"matches_per_player\":${rounds},"
+    "{\"run_id\":${id},\"num_players\":8,\"matches_per_player\":${rounds},"
     "\"evaluation_interval_matches_per_player\":10,\"rating_period_matches_per_player\":10,"
     "\"comparison\":{\"scenario\":\"S0\"},\"files\":{\"players\":\"players.csv\",\"matches\":\"matches.csv\",\"predictions\":{\"TrueSkill\":\"trueskill.csv\"}}}")
   set(players "player_id\n0\n1\n2\n3\n4\n5\n6\n7\n")
@@ -39,13 +46,13 @@ endfunction()
 
 function(invoke case error)
   execute_process(COMMAND "${PROGRAM}" ${ARGN}
-    WORKING_DIRECTORY "${TEST_ROOT}/${case}" INPUT_FILE "${TEST_ROOT}/run-id.txt"
+    WORKING_DIRECTORY "${TEST_ROOT}/${case}" INPUT_FILE "${runInput}"
     RESULT_VARIABLE status ERROR_VARIABLE stderr OUTPUT_QUIET)
   if((error STREQUAL "" AND NOT status STREQUAL "0") OR
      (NOT error STREQUAL "" AND (status STREQUAL "0" OR NOT stderr MATCHES "${error}")))
     message(FATAL_ERROR "${case}: unexpected exit ${status}: ${stderr}")
   endif()
-  if(EXISTS "${TEST_ROOT}/${case}/runs/.run_0001.lock")
+  if(EXISTS "${TEST_ROOT}/${case}/runs/.run_0001.lock" OR EXISTS "${TEST_ROOT}/${case}/runs/.run_0003.lock")
     message(FATAL_ERROR "run lock was left behind")
   endif()
 endfunction()
@@ -205,6 +212,67 @@ foreach(case IN ITEMS bad-id duplicate late-error invalid)
     message(FATAL_ERROR "${case}: failed replay published a result")
   endif()
 endforeach()
+
+# 4.3節：別の学習run（run 3）の推定周辺分布から、評価run（run 1）の個人初期分散を決める。
+prepare(prior 20)
+prepare(prior 20 3)
+set(priorRuns "${TEST_ROOT}/prior/runs")
+set(runInput "${TEST_ROOT}/run-id-3.txt")
+invoke(prior "" predict adaptive "${model}")
+invoke(prior "" predict cold)
+set(runInput "${TEST_ROOT}/run-id.txt")
+set(reference "${priorRuns}/run_0003/integrated_adaptive")
+invoke(prior "" predict adaptive "${model}" --prior-reference "${reference}" --prior-checkpoint 10 --prior-alpha 0.25)
+set(out "${priorRuns}/run_0001/integrated_adaptive_prior_0.25")
+check_csv("${out}/marginals.csv" "${marginalsHeader}" 16)
+file(READ "${out}/manifest.json" priorManifest)
+string(JSON used GET "${priorManifest}" rating_config initial_player_variance)
+string(JSON recorded GET "${priorManifest}" prior initial_player_variance)
+string(JSON referenceRun GET "${priorManifest}" prior reference_run_id)
+string(JSON checkpoint GET "${priorManifest}" prior checkpoint_matches_per_player)
+string(JSON recordedHash GET "${priorManifest}" prior marginals sha256)
+file(SHA256 "${reference}/marginals.csv" referenceHash)
+if(NOT used STREQUAL recorded OR NOT referenceRun EQUAL 3 OR NOT checkpoint EQUAL 10 OR
+   NOT recordedHash STREQUAL referenceHash)
+  message(FATAL_ERROR "prior provenance was not recorded: ${priorManifest}")
+endif()
+if(NOT REAL_MODEL)
+  # Fakeは分散を変えず、10ラウンド後の平均は全員±1（0.1の加減を10回）。
+  # T = 1 + 2 = 3、V0 = 0.75 * 2 + 0.25 * 3 = 2.25。丸め誤差の分だけ下にずれることがある。
+  string(JSON moment GET "${priorManifest}" prior second_moment)
+  file(STRINGS "${out}/marginals.csv" firstRow LIMIT_COUNT 2)
+  list(GET firstRow 1 firstRow)
+  if(NOT moment MATCHES "^(3|2[.]99999)" OR NOT used MATCHES "^2[.](25|249999)" OR
+     NOT firstRow MATCHES ",2[.](25|249999)[0-9]*$")
+    message(FATAL_ERROR "unexpected initial variance: T=${moment}, V0=${used}, ${firstRow}")
+  endif()
+  # 20ラウンド後は平均±2で T = 6、alpha=0.5では V0 = 1 + 3 = 4（上限の境界）。傾き1どうし。
+  invoke(prior "" predict cold --prior-reference "${priorRuns}/run_0003/integrated_cold"
+    --prior-checkpoint 20 --prior-alpha 0.5)
+  file(READ "${priorRuns}/run_0001/integrated_cold_prior_0.5/manifest.json" coldManifest)
+  string(JSON coldUsed GET "${coldManifest}" rating_config initial_player_variance)
+  if(NOT coldUsed MATCHES "^(4|3[.]99999)")
+    message(FATAL_ERROR "unexpected initial variance at the upper bound: ${coldUsed}")
+  endif()
+endif()
+invoke(prior "すでに" predict adaptive "${model}" --prior-reference "${reference}" --prior-checkpoint 10 --prior-alpha 0.25)
+set(priorArgs predict adaptive "${model}" --prior-reference)
+invoke(prior "別の学習run" ${priorArgs} "${run}/integrated_adaptive" --prior-checkpoint 10 --prior-alpha 0.5)
+invoke(prior "傾き" ${priorArgs} "${priorRuns}/run_0003/integrated_cold" --prior-checkpoint 10 --prior-alpha 0.5)
+invoke(prior "時点" ${priorArgs} "${reference}" --prior-checkpoint 15 --prior-alpha 0.5)
+invoke(prior "prior-alphaは" ${priorArgs} "${reference}" --prior-checkpoint 10 --prior-alpha 0.3)
+invoke(prior "prior-checkpointは" ${priorArgs} "${reference}" --prior-checkpoint 1x --prior-alpha 0.5)
+invoke(prior "使い方" predict adaptive "${model}" --prior-alpha 0.5)
+invoke(prior "使い方" ${priorArgs} "${reference}" --prior-checkpoint 10 --prior-alpha 0.5 --prior-alpha 0.25)
+set(tampered "${TEST_ROOT}/prior/tampered")
+file(COPY "${reference}/" DESTINATION "${tampered}")
+file(READ "${tampered}/marginals.csv" contents)
+string(REGEX REPLACE "\n3,10,7,[^\n]*\n" "\n3,10,7,0,0\n" contents "${contents}")
+file(WRITE "${tampered}/marginals.csv" "${contents}")
+invoke(prior "分散" ${priorArgs} "${tampered}" --prior-checkpoint 10 --prior-alpha 0.5)
+if(EXISTS "${priorRuns}/run_0001/integrated_adaptive_prior_0.5")
+  message(FATAL_ERROR "a rejected prior published a result")
+endif()
 
 # 推定用runとは別の作業先で既存評価CLIに両形式を渡す。
 set(score "${TEST_ROOT}/score")

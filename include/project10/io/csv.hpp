@@ -31,6 +31,10 @@ void writeGroundTruth(
   const std::string& outputPath, double sideAdvantage = 0, int condition = 0
 );
 
+namespace project10::ratings {
+struct Marginal;
+}
+
 namespace project10::io {
 
 void validatePlayersCsv(const std::string& path, int numPlayers);
@@ -52,6 +56,10 @@ void readConditionalPredictionsCsv(const std::string& path,
   evaluation::RankingEvaluator& evaluator);
 void writeConditions(const std::vector<Match>& matches, const std::string& path);
 void readConditionsCsv(const std::string& path, std::vector<Match>& matches);
+// 統合レーティングのmarginals.csvから、指定した時点の全選手の平均と分散をID順に返す。
+// run IDの不一致、時点の欠落、IDの欠落・重複、非有限値、0以下の分散は例外。
+// 戻り値の型はproject10/ratings/integrated.hppで定義する。
+std::vector<ratings::Marginal> readPlayerMarginalsCsv(const std::string& path, int runID, int matchesPerPlayer);
 void readOnlinePredictionsCsv(const std::string& path,
   const std::function<void(const evaluation::OnlinePrediction&)>& consume);
 std::vector<evaluation::OnlineMetrics> readOnlineMetricsCsv(const std::string& path,
