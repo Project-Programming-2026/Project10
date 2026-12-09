@@ -4,6 +4,13 @@
 #include <stdexcept>
 
 namespace project10::ratings {
+namespace {
+
+bool isAllowedAlpha(double alpha) {
+  return alpha == 0.0 || alpha == 0.25 || alpha == 0.5;
+}
+
+}  // namespace
 
 double estimateInitialVariance(
     const std::vector<Marginal>& trainingMarginals,
@@ -12,7 +19,7 @@ double estimateInitialVariance(
     if (trainingMarginals.empty()) {
         throw std::invalid_argument("学習runの平均・分散一覧が空です。");
     }
-    if (!(alpha == 0.0 || alpha == 0.25 || alpha == 0.5)) {
+    if (!isAllowedAlpha(alpha)) {
         throw std::invalid_argument("alphaは0、0.25、0.5のいずれかにしてください。");
     }
 
@@ -40,6 +47,33 @@ double estimateInitialVariance(
     if (initialVariance < 1.0L) return 1.0;
     if (initialVariance > 4.0L) return 4.0;
     return static_cast<double>(initialVariance);
+}
+
+double chooseAlpha(const std::vector<AlphaCandidate>& candidates) {
+  bool seen[3] = {false, false, false};
+  for (const auto& candidate : candidates) {
+    if (!isAllowedAlpha(candidate.alpha)) {
+      throw std::invalid_argument("alphaは0、0.25、0.5のいずれかにしてください。");
+    }
+    const auto index = static_cast<int>(candidate.alpha * 4.0);
+    if (seen[index]) throw std::invalid_argument("同じalphaの候補が重複しています。");
+    seen[index] = true;
+    if (!std::isfinite(candidate.development_log_loss) || candidate.development_log_loss < 0.0) {
+      throw std::invalid_argument("開発用のLog Lossは0以上の有限値で指定してください。");
+    }
+  }
+  if (candidates.size() != 3) {
+    throw std::invalid_argument("alpha=0、0.25、0.5の候補をすべて評価してください。");
+  }
+
+  const AlphaCandidate* best = &candidates.front();
+  for (const auto& candidate : candidates) {
+    if (candidate.development_log_loss < best->development_log_loss ||
+        (candidate.development_log_loss == best->development_log_loss && candidate.alpha < best->alpha)) {
+      best = &candidate;
+    }
+  }
+  return best->alpha;
 }
 
 } // namespace project10::ratings
