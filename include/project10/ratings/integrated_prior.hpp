@@ -26,4 +26,16 @@ double estimateInitialVariance(
     const vector<Marginal>& trainingMarginals,
     double alpha);
 
+// 1つのalphaで開発用runを再生したときの、試合前Log Lossの平均。
+struct AlphaCandidate {
+  double alpha;
+  double development_log_loss;
+};
+
+// alpha=0、0.25、0.5を1件ずつ受け取り、開発用の試合前Log Lossが最小のalphaを返す。
+// 同値なら小さいalpha（標準の初期分散2に近い側）を選ぶ。
+// 候補の欠落・重複・規定外のalpha、非有限または負のLog Lossは
+// std::invalid_argumentを送出する。Log Lossの計算と再生は呼び出し側が行う。
+double chooseAlpha(const std::vector<AlphaCandidate>& candidates);
+
 } // namespace project10::ratings
