@@ -106,6 +106,7 @@ endif()
 
 include(CTest)
 include(cmake/IntegratedRating.cmake)
+include(cmake/MatchingDiagnostics.cmake)
 
 if(BUILD_TESTING)
   find_program(PROJECT10_GNUPLOT NAMES gnuplot gnuplot-nox)
