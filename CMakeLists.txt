@@ -53,6 +53,7 @@ add_library(project10_core
   src/ratings/glicko.cpp
   src/ratings/elo.cpp
   src/ratings/advantage_elo.cpp
+  src/ratings/integrated_prior.cpp
 )
 target_include_directories(project10_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
