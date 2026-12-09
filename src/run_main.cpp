@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     bool png = false, reuse = false, allMethods = false, comparison = false, ranking = false;
     std::size_t jobs = 1;
     std::string gnuplot = "gnuplot", name = "graphs", experimentMode, preset;
-    std::optional<int> prepareBase;
+    std::optional<int> prepareBase, summarizeBase;
     project10::simulation::WinProbabilityModel model = project10::simulation::ProbitModel{1.0};
     bool scaleSpecified = false;
     const auto readID = [](const std::string_view value) {
@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
           throw std::invalid_argument(option + "に正の有限値を指定してください。");
         if (option == "--logistic-scale") model = project10::simulation::LogisticModel{scale};
         else model = project10::simulation::ProbitModel{scale};
-      }
+      } else if (option == "--summarize-experiment" && !summarizeBase && i + 1 < argc) summarizeBase = readID(argv[++i]);
       else if (option == "--ranked-reference-run")
         throw std::invalid_argument("--ranked-reference-runは使用できません。固定の参照分布を使うには、新しいrunで--all-methodsを指定してください。");
       else if (option == "--reuse-existing") reuse = true;
@@ -229,17 +229,24 @@ int main(int argc, char** argv) {
                      "設定のneuralskill_training_runを指定すると、NeuralSkill（probit・logistic）とRankNetを追加で評価します。\n"
                      "--jobs 2を指定すると、最大2手法の予測CSVを並列に生成します。既定は1です。\n"
                      "project10_run --prepare-experiment smoke|pilot|formal 開始runID [--performance-std N | --logistic-scale N]\n"
-                     "project10_run --experiment train|p0|all [--reuse-existing] [--jobs N] [--png] [--name graphs] [--gnuplot executable]\n";
+                     "project10_run --experiment train|p0|all [--reuse-existing] [--jobs N] [--png] [--name graphs] [--gnuplot executable]\n"
+                     "project10_run --summarize-experiment 開始runID [--reuse-existing] [--png] [--name graphs] [--gnuplot executable]\n";
         return 0;
       } else throw std::invalid_argument("不正なオプションです: " + option);
     }
-    if ((!experimentMode.empty() && prepareBase) || (scaleSpecified && !prepareBase) ||
+    if (static_cast<int>(!experimentMode.empty()) + static_cast<int>(prepareBase.has_value()) +
+          static_cast<int>(summarizeBase.has_value()) > 1 || (scaleSpecified && !prepareBase) ||
         (!experimentMode.empty() && experimentMode != "all" && allMethods))
       throw std::invalid_argument("実験のオプションの組み合わせが不正です。");
     const project10::experiment::Options experimentOptions{argv[0], jobs, reuse, png, name, gnuplot};
     if (prepareBase) {
       project10::experiment::prepare(preset, *prepareBase, model);
       std::cout << "実験設定を生成しました: " << preset << ' ' << *prepareBase << '\n';
+      return 0;
+    }
+    if (summarizeBase) {
+      stage = "集計";
+      project10::experiment::summarize(*summarizeBase, experimentOptions);
       return 0;
     }
     std::cout << "Enter run ID: ";
