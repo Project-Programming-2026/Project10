@@ -33,7 +33,7 @@ function(add_integrated_cli_test name target)
     "-DEVALUATOR=$<TARGET_FILE:project10_evaluate>" "-DTEST_ROOT=${root}" ${ARGN} -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated_cli.cmake")
 endfunction()
 
-if(PROJECT10_ENABLE_INTEGRATED OR BUILD_TESTING)
+if(PROJECT10_ENABLE_INTEGRATED OR BUILD_TESTING OR TARGET project10_run)
   find_package(Git QUIET)
   set(build_info "${CMAKE_CURRENT_BINARY_DIR}/generated/integrated_build_info.hpp")
   add_custom_target(project10_integrated_build_info
