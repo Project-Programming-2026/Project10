@@ -52,4 +52,8 @@ struct MetricPlot {
 void plotMetrics(const std::filesystem::path& output, const std::string& title,
                  const std::vector<MetricPlot>& plots, bool png, const std::string& gnuplot);
 
+void plotExperimentSummary(const std::filesystem::path& source, const std::filesystem::path& output,
+  const std::vector<std::string>& methods, bool rainbow, bool png, const std::string& gnuplot,
+  const std::string& titlePrefix = {});
+
 }  // namespace project10::evaluation

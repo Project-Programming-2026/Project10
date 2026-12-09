@@ -1,10 +1,10 @@
 # 統合レーティングの実験基盤
 
-会議での承認前に作った v1.0 案の実装です。本番 CLI を使うには共同ベイズ更新の接続が必要です。[Notion 仕様書](https://app.notion.com/p/42b751d0ef6d81c99549d59c495e0554)
+既存の固定履歴に対し、本番 CLI で共同ベイズ更新と予測を実行できます。一括実行の手順は [P0・全手法の固定履歴比較](full-experiment.md) を参照してください。[Notion 仕様書](https://app.notion.com/p/42b751d0ef6d81c99549d59c495e0554)
 
 ## ビルドと入力の準備
 
-`src/ratings/integrated.cpp` が揃ったら、Git チェックアウトで本番ターゲットを構成します。
+Git チェックアウトで本番ターゲットを構成します。
 
 ```sh
 cmake -S . -B build/integrated -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROJECT10_ENABLE_INTEGRATED=ON
