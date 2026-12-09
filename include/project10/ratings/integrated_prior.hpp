@@ -6,6 +6,8 @@
 
 namespace project10::ratings {
 
+using namespace std;
+
 // 独立した学習runで得られた各選手の推定周辺分布から、
 // 新しい集団に使用する個人初期分散を推定する。
 //
@@ -18,10 +20,10 @@ namespace project10::ratings {
 // 戻り値: 新しい集団に共通して用いる個人初期分散。
 //
 // データが空、非有限値を含む、分散が負、alphaが規定値以外の場合は
-// std::invalid_argumentを送出する。
+// invalid_argumentを送出する。
 // 新しい集団の初期平均の設定、学習データの読込、alphaの選択は行わない。
 double estimateInitialVariance(
-    const std::vector<Marginal>& trainingMarginals,
+    const vector<Marginal>& trainingMarginals,
     double alpha);
 
 } // namespace project10::ratings

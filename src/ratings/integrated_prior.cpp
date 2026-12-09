@@ -5,23 +5,25 @@
 
 namespace project10::ratings {
 
+using namespace std;
+
 double estimateInitialVariance(
-    const std::vector<Marginal>& trainingMarginals,
+    const vector<Marginal>& trainingMarginals,
     double alpha)
 {
     if (trainingMarginals.empty()) {
-        throw std::invalid_argument("学習runの平均・分散一覧が空です。");
+        throw invalid_argument("学習runの平均・分散一覧が空です。");
     }
     if (!(alpha == 0.0 || alpha == 0.25 || alpha == 0.5)) {
-        throw std::invalid_argument("alphaは0、0.25、0.5のいずれかにしてください。");
+        throw invalid_argument("alphaは0、0.25、0.5のいずれかにしてください。");
     }
 
     long double sum = 0.0L;
     for (const auto& marginal : trainingMarginals) {
-        if (!std::isfinite(marginal.mean) ||
-            !std::isfinite(marginal.variance) ||
+        if (!isfinite(marginal.mean) ||
+            !isfinite(marginal.variance) ||
             marginal.variance < 0.0) {
-            throw std::invalid_argument("学習runの平均または分散が不正です。");
+            throw invalid_argument("学習runの平均または分散が不正です。");
         }
 
         const long double mean = static_cast<long double>(marginal.mean);
