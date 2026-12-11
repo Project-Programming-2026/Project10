@@ -2,3 +2,7 @@
 samples/**/*.csv -text whitespace=cr-at-eol
 samples/**/config.json -text whitespace=cr-at-eol
 samples/**/SHA256SUMS text eol=lf
+
+# Exclude bundled agent skills and third-party libraries from language statistics.
+.agents/skills/yomiyasu/** linguist-vendored
+third_party/** linguist-vendored
